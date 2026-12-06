@@ -20,14 +20,17 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
 
     prev = store.coverage(wallet, "fills")
     since = store.last_time("fills", wallet) or 0
+    if prev is not None and prev.truncated and any("most recent" in n for n in prev.notes):
+        since = 0   # re-judge wallets flagged under the old (wrong) 10k-cap rule
     fills, cov = provider.fills(wallet, start_ms=since)
     store.put_fills(fills)
     all_fills = store.fills(wallet)
-    # Truncation is sticky: once the cap was hit, history before the first cached fill is missing.
-    truncated = cov.truncated if prev is None else (prev.truncated or (since == 0 and cov.truncated))
+    # Truncation is judged on the full fetch from time 0; later incremental fetches can't change it.
+    truncated = cov.truncated if (prev is None or since == 0) else prev.truncated
+    keep = [n for n in (prev.notes if prev else []) if n.startswith("history starts mid-position")]
     merged = Coverage(wallet, "fills", all_fills[0].time_ms if all_fills else None,
                       all_fills[-1].time_ms if all_fills else None, len(all_fills), truncated,
-                      (prev.notes if prev and prev.truncated else []) + cov.notes)
+                      (keep if since else []) + [n for n in cov.notes if since == 0 or not n.startswith("history")])
     store.put_coverage(merged, now_ms)
 
     # Reconcile positions rebuilt from fills against the live account. A mismatch means fills are
@@ -55,6 +58,24 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
     store.replace_ledger(wallet, ledger)
     store.put_coverage(lcov, now_ms)
 
+    # Completeness: >10k fills disproves the documented cap but doesn't prove the history is complete.
+    # complete            = earliest fill is at/after the wallet's first ledger activity, and no coin
+    #                       starts mid-position
+    # truncated           = some coin's earliest fill starts from a non-zero position
+    # possibly_truncated  = anything else (we can't show the start of the account is covered)
+    first_ledger = min((e.time_ms for e in ledger), default=None)
+    if merged.truncated:
+        merged.completeness = "truncated"
+    elif merged.earliest_ms is not None and first_ledger is not None and merged.earliest_ms >= first_ledger:
+        merged.completeness = "complete"
+    else:
+        merged.completeness = "possibly_truncated"
+        merged.notes = [n for n in merged.notes if not n.startswith("possibly truncated")]
+        merged.notes.append("possibly truncated: earliest fill precedes the first ledger event we can see"
+                            if first_ledger is not None else
+                            "possibly truncated: no ledger activity to anchor the account's start")
+    store.put_coverage(merged, now_ms)
+
     eq, ecov = provider.equity_history(wallet)
     store.put_equity(eq)
     # Our own observation, so month-start coverage builds up over time for tracked wallets.
@@ -77,7 +98,7 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
                        log=lambda m: print("  5m: " + m, file=sys.stderr))
 
     return {"month_end_marks": marks, "wallet": wallet, "new_fills": len(fills), "total_fills": len(all_fills),
-            "truncated": merged.truncated, "funding": len(funding), "ledger": len(ledger), "equity_points": len(eq)}
+            "truncated": merged.truncated, "completeness": merged.completeness, "funding": len(funding), "ledger": len(ledger), "equity_points": len(eq)}
 
 
 def fetch_month_end_marks(provider: DataProvider, store: Store, fills, now_ms: int) -> int:

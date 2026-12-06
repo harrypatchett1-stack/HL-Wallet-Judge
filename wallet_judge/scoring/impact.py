@@ -251,6 +251,8 @@ def monthly_buckets(fills: Iterable[Fill], funding: Iterable[FundingEvent], cove
         if coverage.truncated and m == coverage_start:
             status = "partial"
             notes.append("fill history truncated inside this month")
+        elif getattr(coverage, "completeness", "unknown") != "complete" and m == coverage_start:
+            notes.append("first month with data; history before it may be missing")
         if m == current:
             notes.append("month in progress")
         net = b["pnl"] - b["fees"] + b["funding"]

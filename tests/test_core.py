@@ -243,7 +243,7 @@ class Provider(unittest.TestCase):
         p = HyperliquidProvider(transport=transport, limiter=WeightLimiter(sleep=lambda s: None))
         fills, c = p.fills(W)
         self.assertEqual(len(fills), 10_000)
-        self.assertTrue(c.truncated)
+        self.assertFalse(c.truncated)         # >10k fills is not itself truncation; first fill starts flat
         self.assertEqual(len({f.tid for f in fills}), 10_000)
 
     def test_portfolio_parsing(self):

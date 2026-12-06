@@ -20,7 +20,7 @@ def diagnose(store: Store, wallet: str | None = None) -> None:
         print(f"\n== {w}")
         cov = store.coverage(w, "fills")
         if cov:
-            print(f"fills: {cov.count}, {_iso(cov.earliest_ms)} -> {_iso(cov.latest_ms)}, truncated={cov.truncated}")
+            print(f"fills: {cov.count}, {_iso(cov.earliest_ms)} -> {_iso(cov.latest_ms)}, truncated={cov.truncated}, completeness={cov.completeness}")
             for n in cov.notes:
                 print(f"  note: {n}")
         pts = store.equity(w)

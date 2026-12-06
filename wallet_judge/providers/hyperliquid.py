@@ -181,11 +181,19 @@ class HyperliquidProvider(DataProvider):
                       liquidation=bool(r.get("liquidation")))
                  for r in rows]
         cov = Coverage(wallet, "fills", fills[0].time_ms if fills else None,
-                       fills[-1].time_ms if fills else None, len(fills),
-                       truncated=len(fills) >= FILLS_RETRIEVABLE_CAP)
-        if cov.truncated:
-            cov.notes.append(f"{len(fills)} fills returned; Hyperliquid serves only the most recent "
-                             f"~{FILLS_RETRIEVABLE_CAP}. History before {cov.earliest_ms} is missing.")
+                       fills[-1].time_ms if fills else None, len(fills), truncated=False)
+        # Live run (2026-12-06): paging userFillsByTime from 0 returned up to ~49k fills, so the documented
+        # 10k cap is NOT used as a truncation signal. The real signal: a coin whose earliest returned fill
+        # already starts from a non-zero position means older fills exist that we didn't get.
+        if start_ms == 0 and fills:
+            first: dict[str, Fill] = {}
+            for f in fills:
+                first.setdefault(f.coin, f)
+            mid = sorted(c for c, f in first.items() if abs(f.start_position) > 0 and f.is_perp)
+            if mid:
+                cov.truncated = True
+                cov.notes.append(f"history starts mid-position in {len(mid)} coin(s) "
+                                 f"({', '.join(mid[:8])}{'…' if len(mid) > 8 else ''}): earlier fills not returned")
         return fills, cov
 
     def funding(self, wallet, start_ms=0, end_ms=None):

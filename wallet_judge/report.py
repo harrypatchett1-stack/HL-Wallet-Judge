@@ -24,6 +24,8 @@ def wallet_report(store: Store, wallet: str, my_equity: MyEquitySnapshots,
     flags = []
     if cov.truncated:
         flags.append("TRUNCATED_HISTORY")
+    elif cov.completeness == "possibly_truncated":
+        flags.append("POSSIBLY_TRUNCATED_HISTORY")
     if not fills:
         flags.append("NO_FILLS")
     recon = next((n for n in cov.notes if n.startswith("positions reconciliation")), None)

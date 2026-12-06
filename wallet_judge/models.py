@@ -79,8 +79,9 @@ class Coverage:
     earliest_ms: Optional[int]
     latest_ms: Optional[int]
     count: int
-    truncated: bool
+    truncated: bool                 # True = definitely missing older data
     notes: list[str] = field(default_factory=list)
+    completeness: str = "unknown"   # complete | possibly_truncated | truncated | unknown
 
 
 @dataclass(frozen=True)
