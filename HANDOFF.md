@@ -36,15 +36,23 @@ Read README.md first for the approved definitions. This file is the working stat
 - Truncation is now re-judged from the whole local store each ingest, so a stale flag self-heals.
 
 ## Open items, in order
-1. DONE (2026-12-06) — see the fill-ordering finding above. Changes are in the working tree,
-   UNCOMMITTED, on main: trades.py (order_fills, coins_starting_mid_position), store.py, ingest.py,
-   diagnose.py, providers/hyperliquid.py, tests/test_core.py (3 new tests; 47 pass).
+1. DONE (2026-12-06) — see the fill-ordering finding above. Committed and pushed as f22abdb
+   (trades.py order_fills/coins_starting_mid_position, store.py, ingest.py, diagnose.py,
+   providers/hyperliquid.py, tests/test_core.py; 47 tests pass). `origin` now uses SSH
+   (~/.ssh/id_ed25519_github), so pushes need no token.
 2. README still says months before the earliest retrievable fill are `no_data` because of a "10k-fill
    cap". That rule was dropped in commit 7e7bb4e; the line needs rewording to the
    complete/possibly_truncated/truncated wording. Not changed without Harry's say-so.
-3. Harry's pending decision on equity coverage: (a) daily scheduled ingest from now (recommended: perpWeek
-   2h points make month starts exact going forward; set up a launchd job running `ingest` daily),
-   (b) also bridge past months from the nearest weekly point, labelled approximate, or (c) dollars only.
+3. Equity coverage: Harry chose (a), daily scheduled ingest. DONE 2026-12-06 —
+   `scripts/daily_ingest.sh` (ingests every wallet in the store, logs to
+   ~/Library/Logs/hl-wallet-judge/ingest.log, trims at 2000 lines) run by launchd agent
+   `com.hlwalletjudge.ingest` daily at 09:00 local. The repo copy of the plist is
+   `scripts/com.hlwalletjudge.ingest.plist`; the live one is ~/Library/LaunchAgents/.
+   Load/unload: `launchctl bootstrap|bootout gui/$(id -u) <plist>`; run now:
+   `launchctl kickstart -p gui/$(id -u)/com.hlwalletjudge.ingest`. Impact % coverage therefore grows
+   from 2026-12-06 onward; it does NOT fix past months.
+   STILL OPEN: whether to also bridge past months from the nearest weekly point, labelled
+   approximate (old option b), or leave those months as dollars only (old option c).
 4. Unclassified ledger types seen live: self-`send`, vaultDeposit/Withdraw/Distribution/Create/
    LeaderCommission, borrowLend, rewardsClaim, activateDexAbstraction. Each blocks Impact % for its month.
    Classify only with Harry's approval.
