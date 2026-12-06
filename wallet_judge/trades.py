@@ -1,0 +1,164 @@
+"""Fills -> orders. Defines the 'trade' unit used by scoring (decision D1)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable
+
+from .models import Fill
+
+
+@dataclass
+class Order:
+    wallet: str
+    oid: int
+    coin: str
+    fills: list[Fill]
+
+    @property
+    def first_ms(self) -> int:
+        return self.fills[0].time_ms
+
+    @property
+    def last_ms(self) -> int:
+        return self.fills[-1].time_ms
+
+    @property
+    def closed_pnl(self) -> float:
+        return sum(f.closed_pnl for f in self.fills)
+
+    @property
+    def fees(self) -> float:
+        return sum(f.fee + f.builder_fee for f in self.fills)
+
+    @property
+    def net_pnl(self) -> float:
+        return self.closed_pnl - self.fees
+
+    @property
+    def is_closing(self) -> bool:
+        """Realises PnL: closes, partially closes, flips, or is liquidated."""
+        return any(_closes(f) for f in self.fills)
+
+    @property
+    def opening_notional(self) -> float:
+        """Notional that increased exposure. For flips, only the part beyond the old position."""
+        return sum(_opening_size(f) * f.px for f in self.fills)
+
+    @property
+    def is_opening(self) -> bool:
+        return self.opening_notional > 0
+
+    @property
+    def direction(self) -> int:
+        """+1 if the order's opening part is long, -1 if short, 0 if it opens nothing."""
+        for f in self.fills:
+            if _opening_size(f) > 0:
+                return 1 if f.side == "B" else -1
+        return 0
+
+
+def _closes(f: Fill) -> bool:
+    if f.liquidation or f.closed_pnl != 0:
+        return True
+    d = f.dir.lower()
+    return d.startswith("close") or ">" in d or "liquidat" in d
+
+
+def _opening_size(f: Fill) -> float:
+    """Size of the fill that adds to |position|, derived from startPosition and side."""
+    start = f.start_position
+    end = start + f.signed_delta
+    if start == 0 or (start > 0) == (f.signed_delta > 0):
+        return f.sz                      # opening or adding in the same direction
+    if (start > 0) != (end > 0) and end != 0:
+        return abs(end)                  # flip: only the part beyond zero opens
+    return 0.0                           # reducing
+
+
+def build_orders(fills: Iterable[Fill], perp_only: bool = True) -> list[Order]:
+    groups: dict[tuple[str, int, str], list[Fill]] = {}
+    for f in fills:
+        if perp_only and not f.is_perp:
+            continue
+        groups.setdefault((f.wallet, f.oid, f.coin), []).append(f)
+    orders = [Order(w, oid, coin, sorted(fs, key=lambda x: (x.time_ms, x.tid)))
+              for (w, oid, coin), fs in groups.items()]
+    return sorted(orders, key=lambda o: (o.first_ms, o.oid))
+
+
+# ---- Round trips (decision D1: a trade = a position taken from flat back to flat) -----------
+
+@dataclass
+class RoundTrip:
+    wallet: str
+    coin: str
+    direction: int                 # +1 long, -1 short
+    open_ms: int
+    close_ms: int | None = None
+    closed_pnl: float = 0.0
+    fees: float = 0.0
+    fill_count: int = 0
+    opened_before_data: bool = False   # first fill seen already had a position
+    close_status: str = "open"         # open | closed | flipped | liquidated | unobserved
+
+    @property
+    def is_closed(self) -> bool:
+        return self.close_status in ("closed", "flipped", "liquidated")
+
+    @property
+    def net_pnl(self) -> float:
+        """Win/loss test for the round trip: realised PnL minus its own fees (funding excluded)."""
+        return self.closed_pnl - self.fees
+
+
+def _is_zero(x: float, scale: float) -> bool:
+    return abs(x) <= 1e-9 * max(1.0, abs(scale))
+
+
+def build_round_trips(fills: Iterable[Fill], perp_only: bool = True) -> list[RoundTrip]:
+    by_coin: dict[tuple[str, str], list[Fill]] = {}
+    for f in fills:
+        if perp_only and not f.is_perp:
+            continue
+        by_coin.setdefault((f.wallet, f.coin), []).append(f)
+
+    out: list[RoundTrip] = []
+    for (wallet, coin), fs in by_coin.items():
+        fs.sort(key=lambda x: (x.time_ms, x.tid))
+        cur: RoundTrip | None = None
+        for f in fs:
+            start = f.start_position
+            end = start + f.signed_delta
+            fee = f.fee + f.builder_fee
+
+            if _is_zero(start, f.sz):
+                if cur is not None:              # data says flat but we never saw the close
+                    cur.close_status = "unobserved"
+                    out.append(cur)
+                cur = RoundTrip(wallet, coin, 1 if f.side == "B" else -1, f.time_ms)
+            elif cur is None:                    # first fill we can see is mid-position
+                cur = RoundTrip(wallet, coin, 1 if start > 0 else -1, f.time_ms, opened_before_data=True)
+
+            flips = not _is_zero(start, f.sz) and not _is_zero(end, f.sz) and (start > 0) != (end > 0)
+            if flips:
+                close_part = abs(start) / f.sz
+                cur.closed_pnl += f.closed_pnl
+                cur.fees += fee * close_part
+                cur.fill_count += 1
+                cur.close_ms, cur.close_status = f.time_ms, "liquidated" if f.liquidation else "flipped"
+                out.append(cur)
+                cur = RoundTrip(wallet, coin, 1 if end > 0 else -1, f.time_ms)
+                cur.fees += fee * (1 - close_part)
+                cur.fill_count += 1
+                continue
+
+            cur.closed_pnl += f.closed_pnl
+            cur.fees += fee
+            cur.fill_count += 1
+            if _is_zero(end, f.sz):
+                cur.close_ms, cur.close_status = f.time_ms, "liquidated" if f.liquidation else "closed"
+                out.append(cur)
+                cur = None
+        if cur is not None:
+            out.append(cur)
+    return sorted(out, key=lambda r: (r.close_ms or r.open_ms, r.coin))

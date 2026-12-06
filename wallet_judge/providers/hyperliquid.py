@@ -1,0 +1,224 @@
+"""Hyperliquid public Info API provider (POST https://api.hyperliquid.xyz/info)."""
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from typing import Callable, Optional
+
+from ..models import AssetMeta, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
+from .base import DataProvider
+
+INFO_URL = "https://api.hyperliquid.xyz/info"
+
+# Documented limits (see project memory hl-data-feasibility.md).
+WEIGHT_PER_MINUTE = 1200
+FILLS_PAGE_MAX = 2000          # userFillsByTime max per response
+FILLS_RETRIEVABLE_CAP = 10000  # only the most recent ~10k fills are available
+FUNDING_PAGE_MAX = 500
+
+
+def _f(x) -> float:
+    return float(x) if x not in (None, "") else 0.0
+
+
+class WeightLimiter:
+    """Sliding-window limiter on request weight. Runs below the IP cap by `headroom`."""
+
+    def __init__(self, per_minute: int = WEIGHT_PER_MINUTE, headroom: float = 0.8,
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
+        self.budget = per_minute * headroom
+        self.window: deque[tuple[float, float]] = deque()
+        self.clock, self.sleep = clock, sleep
+
+    def _used(self, now: float) -> float:
+        while self.window and now - self.window[0][0] >= 60:
+            self.window.popleft()
+        return sum(w for _, w in self.window)
+
+    def acquire(self, weight: float) -> None:
+        while True:
+            now = self.clock()
+            if self._used(now) + weight <= self.budget or not self.window:
+                self.window.append((now, weight))
+                return
+            self.sleep(max(0.05, 60 - (now - self.window[0][0])))
+
+    def charge_extra(self, weight: float) -> None:
+        """Weight that depends on response size is charged after the fact."""
+        if weight > 0:
+            self.window.append((self.clock(), weight))
+
+
+def _request_weight(body: dict) -> float:
+    t = body.get("type")
+    if t in ("clearinghouseState", "l2Book", "allMids", "exchangeStatus", "spotClearinghouseState"):
+        return 2
+    if t == "userRole":
+        return 60
+    return 20
+
+
+def _extra_weight(body: dict, n_items: int) -> float:
+    t = body.get("type")
+    if t in ("userFills", "userFillsByTime", "userFunding", "userNonFundingLedgerUpdates",
+             "historicalOrders", "userTwapSliceFills", "fundingHistory"):
+        return n_items // 20
+    if t == "candleSnapshot":
+        return n_items // 60
+    return 0
+
+
+SPOT_ONLY_LEDGER = {"spotTransfer", "spotGenesis", "cStakingTransfer"}
+NOT_A_FLOW = {"liquidation"}
+
+
+def classify_perp_flow(wallet: str, d: dict) -> Optional[float]:
+    """Signed external flow into the perp account. 0.0 = no perp effect. None = can't classify."""
+    t = d.get("type")
+    w = wallet.lower()
+    if t in SPOT_ONLY_LEDGER or t in NOT_A_FLOW:
+        return 0.0
+    if "usdc" not in d:
+        return None
+    amt = abs(_f(d["usdc"]))
+    if t == "deposit":
+        return amt
+    if t == "withdraw":
+        return -amt
+    if t == "accountClassTransfer":
+        return amt if d.get("toPerp") else -amt
+    if t in ("internalTransfer", "subAccountTransfer"):
+        dest, src = str(d.get("destination", "")).lower(), str(d.get("user", "")).lower()
+        if dest == w and src != w:
+            return amt
+        if src == w and dest != w:
+            return -amt
+        return None
+    return None                       # vault flows and anything new: not guessed
+
+
+class HyperliquidProvider(DataProvider):
+    name = "hyperliquid"
+
+    def __init__(self, url: str = INFO_URL, limiter: Optional[WeightLimiter] = None,
+                 transport: Optional[Callable[[dict], object]] = None, max_retries: int = 5):
+        self.url = url
+        self.limiter = limiter or WeightLimiter()
+        self.transport = transport or self._http
+        self.max_retries = max_retries
+
+    # ---- transport -------------------------------------------------------
+    def _http(self, body: dict):
+        req = urllib.request.Request(self.url, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read())
+
+    def post(self, body: dict):
+        delay = 2.0
+        for attempt in range(self.max_retries + 1):
+            self.limiter.acquire(_request_weight(body))
+            try:
+                data = self.transport(body)
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < self.max_retries:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                raise
+            if isinstance(data, list):
+                self.limiter.charge_extra(_extra_weight(body, len(data)))
+            return data
+        raise RuntimeError("unreachable")
+
+    # ---- paging helper ---------------------------------------------------
+    def _page_by_time(self, body: dict, start_ms: int, end_ms: Optional[int], page_max: int,
+                      key: Callable[[dict], object]) -> list[dict]:
+        out: dict[object, dict] = {}
+        cursor = start_ms
+        while True:
+            req = dict(body, startTime=cursor)
+            if end_ms is not None:
+                req["endTime"] = end_ms
+            batch = self.post(req) or []
+            new = 0
+            for row in batch:
+                k = key(row)
+                if k not in out:
+                    out[k] = row
+                    new += 1
+            if len(batch) < page_max or new == 0:
+                break
+            last = max(int(r["time"]) for r in batch)
+            # Re-request from the same ms (deduped) unless the page was entirely one ms.
+            cursor = last if last > cursor else last + 1
+        return sorted(out.values(), key=lambda r: int(r["time"]))
+
+    # ---- DataProvider ----------------------------------------------------
+    def fills(self, wallet, start_ms=0, end_ms=None):
+        rows = self._page_by_time({"type": "userFillsByTime", "user": wallet, "aggregateByTime": False},
+                                  start_ms, end_ms, FILLS_PAGE_MAX, key=lambda r: (r.get("tid"), r.get("hash"), r.get("oid")))
+        fills = [Fill(wallet=wallet, time_ms=int(r["time"]), coin=r["coin"], side=r["side"],
+                      px=_f(r["px"]), sz=_f(r["sz"]), dir=r.get("dir", ""),
+                      start_position=_f(r.get("startPosition")), closed_pnl=_f(r.get("closedPnl")),
+                      fee=_f(r.get("fee")), builder_fee=_f(r.get("builderFee")),
+                      oid=int(r.get("oid", 0)), tid=int(r.get("tid", 0)),
+                      liquidation=bool(r.get("liquidation")))
+                 for r in rows]
+        cov = Coverage(wallet, "fills", fills[0].time_ms if fills else None,
+                       fills[-1].time_ms if fills else None, len(fills),
+                       truncated=len(fills) >= FILLS_RETRIEVABLE_CAP)
+        if cov.truncated:
+            cov.notes.append(f"{len(fills)} fills returned; Hyperliquid serves only the most recent "
+                             f"~{FILLS_RETRIEVABLE_CAP}. History before {cov.earliest_ms} is missing.")
+        return fills, cov
+
+    def funding(self, wallet, start_ms=0, end_ms=None):
+        rows = self._page_by_time({"type": "userFunding", "user": wallet}, start_ms, end_ms,
+                                  FUNDING_PAGE_MAX, key=lambda r: (r["time"], r["delta"].get("coin")))
+        ev = [FundingEvent(wallet, int(r["time"]), r["delta"].get("coin", ""), _f(r["delta"].get("usdc")))
+              for r in rows if r.get("delta", {}).get("type") == "funding"]
+        return ev, Coverage(wallet, "funding", ev[0].time_ms if ev else None,
+                            ev[-1].time_ms if ev else None, len(ev), truncated=False)
+
+    def ledger(self, wallet, start_ms=0, end_ms=None):
+        rows = self._page_by_time({"type": "userNonFundingLedgerUpdates", "user": wallet}, start_ms, end_ms,
+                                  FUNDING_PAGE_MAX, key=lambda r: (r["time"], r.get("hash")))
+        ev = []
+        for r in rows:
+            d = r.get("delta", {})
+            usdc = d.get("usdc", d.get("usdcValue"))
+            ev.append(LedgerEvent(wallet, int(r["time"]), d.get("type", "unknown"),
+                                  _f(usdc) if usdc is not None else None, classify_perp_flow(wallet, d)))
+        return ev, Coverage(wallet, "ledger", ev[0].time_ms if ev else None,
+                            ev[-1].time_ms if ev else None, len(ev), truncated=False)
+
+    def equity_history(self, wallet):
+        data = self.post({"type": "portfolio", "user": wallet}) or []
+        pts: dict[int, EquityPoint] = {}
+        # Perp-only series, to match perp-only P&L. Finer series win on equal timestamps.
+        for series in ("perpAllTime", "perpMonth", "perpWeek", "perpDay"):
+            for name, payload in data:
+                if name != series:
+                    continue
+                for t, v in payload.get("accountValueHistory", []):
+                    pts[int(t)] = EquityPoint(wallet, int(t), _f(v), series)
+        out = sorted(pts.values(), key=lambda p: p.time_ms)
+        cov = Coverage(wallet, "equity", out[0].time_ms if out else None,
+                       out[-1].time_ms if out else None, len(out), truncated=False,
+                       notes=["Account value includes deposits/withdrawals; sampled, not continuous."])
+        return out, cov
+
+    def current_equity(self, wallet):
+        st = self.post({"type": "clearinghouseState", "user": wallet})
+        perp = _f(st["marginSummary"]["accountValue"])
+        return EquityPoint(wallet, int(st.get("time", time.time() * 1000)), perp, "snapshot")
+
+    def assets(self):
+        meta = self.post({"type": "meta"})
+        return {a["name"]: AssetMeta(a["name"], int(a.get("szDecimals", 0)), int(a.get("maxLeverage", 1)),
+                                     bool(a.get("isDelisted", False)))
+                for a in meta.get("universe", [])}

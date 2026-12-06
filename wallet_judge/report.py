@@ -1,0 +1,57 @@
+"""Assemble per-wallet results from the store. Each measure stays separate."""
+from __future__ import annotations
+
+from .copying.sizing import MyEquitySnapshots, SizingConfig, SourceEquityLookup, evaluate_copyability, summarize
+from .models import AssetMeta, Coverage
+from .scoring.impact import EquityConfig, month_key, monthly_buckets
+from .store import Store
+from .trades import build_orders
+
+
+def wallet_report(store: Store, wallet: str, my_equity: MyEquitySnapshots,
+                  assets: dict[str, AssetMeta], cfg: SizingConfig, now_ms: int,
+                  equity_cfg: EquityConfig = EquityConfig()) -> dict:
+    fills = store.fills(wallet)
+    cov = store.coverage(wallet, "fills") or Coverage(wallet, "fills", None, None, 0, False)
+    months = monthly_buckets(fills, store.funding(wallet), cov, equity=store.equity(wallet),
+                             ledger=store.ledger(wallet), last_month=month_key(now_ms), now_ms=now_ms,
+                             cfg=equity_cfg)
+    current = month_key(now_ms)
+
+    flags = []
+    if cov.truncated:
+        flags.append("TRUNCATED_HISTORY")
+    if not fills:
+        flags.append("NO_FILLS")
+
+    copy = None
+    if my_equity.snaps:
+        lookup = SourceEquityLookup(store.equity(wallet), store.ledger(wallet), cfg)
+        evals = evaluate_copyability(build_orders(fills), lookup, my_equity, assets, cfg)
+        copy = {"mode": my_equity.mode, "summary": summarize(evals), "entries": [e.to_dict() for e in evals]}
+        s = copy["summary"]
+        if s["entries"] and s["copyable_with_stale_equity"] / s["entries"] > 0.25:
+            flags.append("SOURCE_EQUITY_OFTEN_STALE")
+
+    with_pct = [b for b in months if b.impact_pct is not None]
+    active = [b for b in months if b.fills > 0]
+    status_counts: dict[str, int] = {}
+    for b in months:
+        status_counts[b.impact_status] = status_counts.get(b.impact_status, 0) + 1
+    return {
+        "wallet": wallet,
+        "coverage": cov.__dict__,
+        "flags": flags,
+        "months": [b.to_dict() for b in months],
+        "impact_summary": {
+            # Descriptive only. No ranking score and no repeatability label until Harry approves them.
+            "active_months": len(active),
+            "months_with_impact_pct": len(with_pct),
+            "months_by_impact_status": status_counts,
+            "total_net_pnl_usd": sum(b.net_pnl for b in months),
+        },
+        "repeatability": "PENDING_APPROVAL",
+        "velocity": "PENDING_APPROVAL",
+        "early_edge": "PENDING_APPROVAL",
+        "copyability": copy,
+    }
