@@ -285,3 +285,14 @@ class Unrealised(unittest.TestCase):
         b = monthly_buckets(fs, [], cov(), equity=[eqp("2026-01-01", 200)], cfg=APPROVED)[0]
         self.assertEqual(b.unrealised_status, "unavailable")
         self.assertIn("no mark price", b.unrealised_warning)
+
+
+class SignNormalisation(unittest.TestCase):
+    def test_unsigned_short_start_is_fixed(self):
+        from wallet_judge.trades import positions_at
+        fs = [fill("2026-01-02", "A", 2, 100, 0, dir="Open Short"),
+              fill("2026-01-03", "A", 1, 100, 2, dir="Open Short"),      # unsigned: should be -2
+              fill("2026-01-04", "B", 3, 90, 3, dir="Close Short", pnl=30)]
+        self.assertEqual(positions_at(fs, ms("2026-02-01")), {})
+        rts = build_round_trips(fs)
+        self.assertEqual([r.close_status for r in rts], ["closed"])

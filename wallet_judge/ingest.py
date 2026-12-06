@@ -9,6 +9,11 @@ from .scoring.impact import month_bounds, month_key, months_between
 from .trades import positions_at
 
 DAY_MS = 86_400_000
+
+
+def _iso(ms):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d") if ms else "unknown"
 from .providers.base import DataProvider
 from .store import Store
 
@@ -37,6 +42,7 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
     # missing (truncation, transfers, settlements) and month-end unrealised P&L can't be trusted.
     try:
         live = provider.open_positions(wallet)
+        store.put_live_positions(wallet, live, now_ms)
         derived = {c: p.size for c, p in positions_at(all_fills, now_ms + 1).items()}
         bad = sorted(c for c in set(live) | set(derived)
                      if abs(live.get(c, 0.0) - derived.get(c, 0.0)) > 1e-6 * max(1.0, abs(live.get(c, 0.0))))
@@ -64,16 +70,21 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
     # truncated           = some coin's earliest fill starts from a non-zero position
     # possibly_truncated  = anything else (we can't show the start of the account is covered)
     first_ledger = min((e.time_ms for e in ledger), default=None)
+    first_equity = min((p.time_ms for p in store.equity(wallet) if p.series != "snapshot"), default=None)
+    anchors = [t for t in (first_ledger, first_equity) if t is not None]
+    account_start = min(anchors) if anchors else None
+    slack = 14 * DAY_MS   # equity history is sampled weekly, so allow two samples of slack
+    merged.notes = [n for n in merged.notes if not n.startswith("possibly truncated")]
     if merged.truncated:
         merged.completeness = "truncated"
-    elif merged.earliest_ms is not None and first_ledger is not None and merged.earliest_ms >= first_ledger:
+    elif merged.earliest_ms is not None and account_start is not None and merged.earliest_ms <= account_start + slack:
         merged.completeness = "complete"
     else:
         merged.completeness = "possibly_truncated"
-        merged.notes = [n for n in merged.notes if not n.startswith("possibly truncated")]
-        merged.notes.append("possibly truncated: earliest fill precedes the first ledger event we can see"
-                            if first_ledger is not None else
-                            "possibly truncated: no ledger activity to anchor the account's start")
+        merged.notes.append(
+            f"possibly truncated: earliest fill {_iso(merged.earliest_ms)} is long after the account's first "
+            f"observed activity {_iso(account_start)}" if account_start else
+            "possibly truncated: no ledger or equity history to anchor the account's start")
     store.put_coverage(merged, now_ms)
 
     eq, ecov = provider.equity_history(wallet)

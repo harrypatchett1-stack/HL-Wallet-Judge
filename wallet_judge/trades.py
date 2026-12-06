@@ -66,7 +66,7 @@ def _closes(f: Fill) -> bool:
 
 def _opening_size(f: Fill) -> float:
     """Size of the fill that adds to |position|, derived from startPosition and side."""
-    start = f.start_position
+    start = f.signed_start
     end = start + f.signed_delta
     if start == 0 or (start > 0) == (f.signed_delta > 0):
         return f.sz                      # opening or adding in the same direction
@@ -127,7 +127,7 @@ def build_round_trips(fills: Iterable[Fill], perp_only: bool = True) -> list[Rou
         fs.sort(key=lambda x: (x.time_ms, x.tid))
         cur: RoundTrip | None = None
         for f in fs:
-            start = f.start_position
+            start = f.signed_start
             end = start + f.signed_delta
             fee = f.fee + f.builder_fee
 
@@ -182,7 +182,7 @@ def positions_at(fills: Iterable[Fill], t_ms: int, perp_only: bool = True) -> di
             break
         if perp_only and not f.is_perp:
             continue
-        start = f.start_position
+        start = f.signed_start
         end = start + f.signed_delta
         cur = state.get(f.coin)
         if _is_zero(start, f.sz):

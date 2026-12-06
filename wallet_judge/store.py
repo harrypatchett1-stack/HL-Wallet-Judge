@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS my_equity (time_ms INTEGER PRIMARY KEY, value REAL, n
 CREATE TABLE IF NOT EXISTS marks (coin TEXT, time_ms INTEGER, px REAL, source TEXT, PRIMARY KEY (coin, time_ms));
 CREATE TABLE IF NOT EXISTS candles (coin TEXT, interval TEXT, open_ms INTEGER, close_ms INTEGER,
     o REAL, h REAL, l REAL, c REAL, v REAL, PRIMARY KEY (coin, interval, open_ms));
+CREATE TABLE IF NOT EXISTS live_positions (wallet TEXT, coin TEXT, szi REAL, time_ms INTEGER,
+    PRIMARY KEY (wallet, coin));
 CREATE TABLE IF NOT EXISTS wallets (wallet TEXT PRIMARY KEY, label TEXT, added_ms INTEGER);
 """
 
@@ -131,3 +133,11 @@ class Store:
     def last_candle_ms(self, coin: str, interval: str):
         return self.db.execute("SELECT MAX(open_ms) FROM candles WHERE coin=? AND interval=?",
                                (coin, interval)).fetchone()[0]
+
+    def put_live_positions(self, wallet: str, pos: dict, t: int):
+        self.db.execute("DELETE FROM live_positions WHERE wallet=?", (wallet,))
+        self.db.executemany("INSERT INTO live_positions VALUES (?,?,?,?)", [(wallet, c, v, t) for c, v in pos.items()])
+        self.db.commit()
+
+    def live_positions(self, wallet: str) -> dict:
+        return {c: v for c, v in self.db.execute("SELECT coin, szi FROM live_positions WHERE wallet=?", (wallet,))}

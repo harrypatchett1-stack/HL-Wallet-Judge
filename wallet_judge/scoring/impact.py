@@ -240,7 +240,8 @@ def monthly_buckets(fills: Iterable[Fill], funding: Iterable[FundingEvent], cove
 
     out = []
     for m in months_between(lo, hi):
-        if coverage.truncated and coverage_start and m < coverage_start:
+        gap = coverage.truncated or getattr(coverage, "completeness", "unknown") == "possibly_truncated"
+        if gap and coverage_start and m < coverage_start:
             out.append(MonthBucket(m, "no_data", 0, 0, 0, None, 0, 0, 0, 0, None, None, 0.0, "unavailable",
                                    "before earliest retrievable fill", None, "no_data", "flat",
                                    ["before earliest retrievable fill"]))
@@ -248,11 +249,9 @@ def monthly_buckets(fills: Iterable[Fill], funding: Iterable[FundingEvent], cove
         b = stats.get(m, zero())
         notes = []
         status = "complete"
-        if coverage.truncated and m == coverage_start:
+        if gap and m == coverage_start:
             status = "partial"
-            notes.append("fill history truncated inside this month")
-        elif getattr(coverage, "completeness", "unknown") != "complete" and m == coverage_start:
-            notes.append("first month with data; history before it may be missing")
+            notes.append("fill history starts inside this month; earlier fills not returned")
         if m == current:
             notes.append("month in progress")
         net = b["pnl"] - b["fees"] + b["funding"]

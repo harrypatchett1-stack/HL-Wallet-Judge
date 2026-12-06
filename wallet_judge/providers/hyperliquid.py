@@ -189,7 +189,7 @@ class HyperliquidProvider(DataProvider):
             first: dict[str, Fill] = {}
             for f in fills:
                 first.setdefault(f.coin, f)
-            mid = sorted(c for c, f in first.items() if abs(f.start_position) > 0 and f.is_perp)
+            mid = sorted(c for c, f in first.items() if abs(f.signed_start) > 0 and f.is_perp)
             if mid:
                 cov.truncated = True
                 cov.notes.append(f"history starts mid-position in {len(mid)} coin(s) "

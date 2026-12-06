@@ -29,6 +29,19 @@ class Fill:
         return not (self.coin.startswith("@") or self.coin.startswith("#") or "/" in self.coin)
 
     @property
+    def signed_start(self) -> float:
+        """startPosition with its sign checked against `dir`. If Hyperliquid reports an unsigned size
+        for short positions, this restores the sign (a short can't have a positive starting size)."""
+        s, d = self.start_position, self.dir
+        if s == 0:
+            return s
+        if d in ("Open Short", "Close Short", "Short > Long") and s > 0:
+            return -s
+        if d in ("Open Long", "Close Long", "Long > Short") and s < 0:
+            return -s
+        return s
+
+    @property
     def notional(self) -> float:
         return self.px * self.sz
 
