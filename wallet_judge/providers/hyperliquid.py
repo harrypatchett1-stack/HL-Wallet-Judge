@@ -17,7 +17,6 @@ INFO_URL = "https://api.hyperliquid.xyz/info"
 # Documented limits (see project memory hl-data-feasibility.md).
 WEIGHT_PER_MINUTE = 1200
 FILLS_PAGE_MAX = 2000          # userFillsByTime max per response
-FILLS_RETRIEVABLE_CAP = 10000  # only the most recent ~10k fills are available
 FUNDING_PAGE_MAX = 500
 
 

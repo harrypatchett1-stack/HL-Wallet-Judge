@@ -25,8 +25,8 @@ Read README.md first for the approved definitions. This file is the working stat
   account, anything else = a HIP-3 dex name (`"xyz"`). This is what decides whether a `send` is a perp
   flow at all. Also present: `token`, `amount`, `usdcValue`, `fee`, `nativeTokenFee`, `nonce`.
 - Every fill of one order carries the SAME millisecond and `tid` is a random id, not a sequence.
-- 10k-fill cap does NOT apply: live paging returned 14k–49k fills per wallet. `FILLS_RETRIEVABLE_CAP`
-  in providers/hyperliquid.py is now dead code.
+- 10k-fill cap does NOT apply: live paging returned 14k–49k fills per wallet. The constant encoding it
+  was removed on 2026-12-06; truncation is judged from mid-position starts instead.
 
 ## Live findings (runs 1–4)
 - Position mismatch SOLVED (run 3). The unsigned-short theory was wrong: `startPosition` is correctly
@@ -108,8 +108,7 @@ will start blocking as equity coverage grows.
 4. Sign off (A) dollars-only for past months, closing the equity-coverage question.
 5. 24 stale `snapshot` equity rows are main-dex-only (written before the run-4 fix). Harmless today
    (136h from any month boundary) but mixed-basis. Delete them? Not done: no-rewrite rule.
-6. `FILLS_RETRIEVABLE_CAP` in providers/hyperliquid.py is dead code (definition only, no references).
-   Removal pending. The README sampling-frequency line was corrected on 2026-12-06.
+6. DONE 2026-12-06: README sampling-frequency line corrected; dead `FILLS_RETRIEVABLE_CAP` removed.
 
 ## Infrastructure (run 4)
 - Daily ingest: launchd agent `com.hlwalletjudge.ingest`, 09:00 local, runs `scripts/daily_ingest.sh`,
