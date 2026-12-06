@@ -108,9 +108,8 @@ will start blocking as equity coverage grows.
 4. Sign off (A) dollars-only for past months, closing the equity-coverage question.
 5. 24 stale `snapshot` equity rows are main-dex-only (written before the run-4 fix). Harmless today
    (136h from any month boundary) but mixed-basis. Delete them? Not done: no-rewrite rule.
-6. Two one-line tidies, not done without Harry's say-so: README still says "Account-value sampling
-   frequency is **not verified**" (runs 1–3 verified it — see the API semantics section); and
-   `FILLS_RETRIEVABLE_CAP` is dead code.
+6. `FILLS_RETRIEVABLE_CAP` in providers/hyperliquid.py is dead code (definition only, no references).
+   Removal pending. The README sampling-frequency line was corrected on 2026-12-06.
 
 ## Infrastructure (run 4)
 - Daily ingest: launchd agent `com.hlwalletjudge.ingest`, 09:00 local, runs `scripts/daily_ingest.sh`,

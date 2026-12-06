@@ -49,7 +49,9 @@ Live calls need a machine that can reach `api.hyperliquid.xyz` (your Mac).
 - **Impact %** = Net P&L ÷ (V_start + Σ wᵢ·Fᵢ) × 100, perp account only. V_start must be an observed
   account value within 6h of month start; flows come from `userNonFundingLedgerUpdates`. Unavailable when
   equity can't be observed, a flow type is unknown, or flows exceed 50% of V_start; "approximate" above 10%.
-  Account-value sampling frequency is **not verified**; months that fail the rules show dollars only.
+  Account-value sampling frequency **is** verified (runs 1-3): `perpAllTime` weekly (168h median,
+  gaps to 588h), `perpMonth` daily (~30 days held), `perpWeek`/`perpDay` ~2h (~7 days / ~25h held).
+  Only the weekly series reaches older months, so months that fail the rules show dollars only.
 - **Unrealised P&L (warning, not in Impact)**: month-end open positions × daily close at the boundary (current
   month: live mid) minus average entry. Warns when the unrealised loss ≥ 5% of the month's equity base, or
   ≥ that month's positive net P&L, or when it can't be computed (entry before data, no mark price).
