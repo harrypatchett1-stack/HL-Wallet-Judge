@@ -21,6 +21,9 @@ class Settings:
     # Isolation guard: one instance per wallet until docs/ISOLATION_TEST.md has passed.
     allow_multi_instance: bool
     apex_timeout_s: float
+    # Discovery caps (per UTC day, across runs). Configurable; a cap being hit is always logged.
+    tier1_daily_cap: int = 5000
+    tier2_daily_cap: int = 20
 
 
 def settings() -> Settings:
@@ -31,4 +34,6 @@ def settings() -> Settings:
         allow_live_writes=_flag("WJ_ALLOW_LIVE_WRITES"),
         allow_multi_instance=_flag("WJ_ALLOW_MULTI_INSTANCE"),
         apex_timeout_s=float(os.environ.get("WJ_APEX_TIMEOUT_S", "10")),
+        tier1_daily_cap=int(os.environ.get("WJ_TIER1_DAILY_CAP", "5000")),
+        tier2_daily_cap=int(os.environ.get("WJ_TIER2_DAILY_CAP", "20")),
     )

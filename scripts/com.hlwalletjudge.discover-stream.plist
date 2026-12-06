@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- PREPARED, NOT LOADED (Harry, 2026-12-06). Long-running: the public trades WebSocket feed -> sightings.
+     Makes no REST calls. Load only after the bounded manual test has been reviewed:
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.hlwalletjudge.discover-stream.plist -->
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.hlwalletjudge.discover-stream</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>-m</string><string>wallet_judge.cli</string><string>discover-stream</string>
+    </array>
+    <key>WorkingDirectory</key><string>/Users/harrypatchett/hl-wallet-judge</string>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>30</integer>
+    <key>StandardOutPath</key><string>/Users/harrypatchett/Library/Logs/hl-wallet-judge/discover-stream.log</string>
+    <key>StandardErrorPath</key><string>/Users/harrypatchett/Library/Logs/hl-wallet-judge/discover-stream.log</string>
+    <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>

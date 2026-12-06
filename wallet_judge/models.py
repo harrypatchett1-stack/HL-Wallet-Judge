@@ -166,3 +166,47 @@ class AssignmentEvent:
     confirmed: bool
     outcome: str        # recorded | dry_run | ok | refused | error | blocked
     detail: str = ""
+
+
+# ---- Discovery (M2): candidates found from activity, their provenance, and evidence ------------
+
+@dataclass(frozen=True)
+class Candidate:
+    address: str
+    first_seen_ms: int
+    last_seen_ms: int
+    status: str = "new"           # new | tier1_pending | tier1_done | queued | evaluating | evaluated | failed | screened_out
+    evidence_level: str = "none"  # none | thin | adequate
+    profile: str = ""             # "" | market-maker-like
+    priority: float = 0.0
+    priority_reasons: str = ""    # human-readable, shown as "why this one next"
+    next_due_ms: int = 0
+    attempts: int = 0
+    last_error: str = ""
+    screen_rule: str = ""         # the rule that screened it out, if any (reversible)
+    decision: str = "undecided"   # undecided | shortlisted | watching | rejected  - operator only
+    decision_note: str = ""
+    decision_ms: int = 0
+
+
+@dataclass(frozen=True)
+class Sighting:
+    """One (address, source, coin, minute) observation bucket. Not a trade count - a wallet seen 113
+    times in a minute is one row with count=113."""
+    address: str
+    source: str                   # ws_trades | vault | manual
+    coin: str
+    minute_ms: int
+    count: int
+    detail: str = "{}"            # json: sides, user-slot roles, seed counterparties, vault info, note
+
+
+@dataclass(frozen=True)
+class CandidateEvent:
+    time_ms: int
+    address: str
+    kind: str                     # status | decision | screen | note
+    from_value: str
+    to_value: str
+    actor: str                    # pipeline | operator
+    detail: str = ""

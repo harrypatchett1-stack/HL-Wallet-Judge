@@ -104,6 +104,64 @@ def create_app(settings: Optional[Settings] = None, client_factory=None) -> Fast
         with store() as s:
             return api.events(s, limit, instance_id)
 
+    # ---- M2 discovery ----------------------------------------------------------------------
+    @app.get("/api/candidates")
+    def candidates(status: Optional[str] = Query(None), decision: Optional[str] = Query(None),
+                   profile: Optional[str] = Query(None), limit: int = Query(300, ge=1, le=2000)):
+        with store() as s:
+            return api.candidates_overview(s, status, decision, profile, limit)
+
+    @app.get("/api/candidates/counts")
+    def candidate_counts():
+        with store() as s:
+            return api.candidate_counts(s)
+
+    @app.get("/api/candidates/compare")
+    def compare(addresses: str = Query(...)):
+        with store() as s:
+            return api.compare(s, [a.strip().lower() for a in addresses.split(",") if a.strip()])
+
+    @app.get("/api/candidates/{address}")
+    def candidate(address: str):
+        with store() as s:
+            d = api.candidate_detail(s, address)
+        if d is None:
+            raise HTTPException(404, "unknown candidate")
+        return d
+
+    @app.get("/api/candidates/{address}/trades")
+    def trades(address: str, limit: int = Query(200, ge=1, le=2000), offset: int = Query(0, ge=0)):
+        with store() as s:
+            d = api.trade_view(s, address, limit, offset)
+        if d is None:
+            raise HTTPException(404, "no fills held for that wallet yet - it has not been evaluated")
+        return d
+
+    @app.post("/api/candidates")
+    def add_candidate(payload: dict = Body(...)):
+        with store() as s:
+            return _run(api.add_manual_candidate, s, payload)
+
+    @app.post("/api/candidates/decide")
+    def decide(payload: dict = Body(...)):
+        with store() as s:
+            return _run(api.decide, s, payload)
+
+    @app.post("/api/candidates/{address}/unscreen")
+    def unscreen(address: str):
+        with store() as s:
+            return _run(api.unscreen, s, address)
+
+    @app.post("/api/candidates/{address}/queue")
+    def queue(address: str):
+        with store() as s:
+            return _run(api.queue_now, s, address)
+
+    @app.get("/api/runs")
+    def runs():
+        with store() as s:
+            return api.runs_overview(s)
+
     @app.get("/")
     def index():
         return FileResponse(STATIC / "index.html")

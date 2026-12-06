@@ -101,6 +101,15 @@ def main(argv=None):
     cp = sub.add_parser("candles", help="backfill/refresh 4h candles for all perps (velocity)")
     cp.add_argument("--days", type=int, default=372)
     sub.add_parser("compare")
+    # ---- discovery (M2): source candidates from activity, screen cheaply, evaluate within daily caps
+    ds = sub.add_parser("discover-stream", help="subscribe to the public trades feed and record sightings")
+    ds.add_argument("--seconds", type=float, default=None, help="stop after this long (default: run until killed)")
+    ds.add_argument("--coins", default=None, help="comma list to override the top-30 + seed-coins selection")
+    sub.add_parser("discover-import-vaults", help="import vault leaders as candidates").add_argument("--limit", type=int, default=None)
+    dr = sub.add_parser("discover-run", help="one bounded Tier 0/1/2 pass within the daily caps")
+    dr.add_argument("--tier1-cap", type=int, default=None); dr.add_argument("--tier2-cap", type=int, default=None)
+    da = sub.add_parser("discover-add", help="add a wallet manually as a candidate")
+    da.add_argument("address"); da.add_argument("--note", default="")
     a = p.parse_args(argv)
 
     now_ms = int(time.time() * 1000)
@@ -129,6 +138,42 @@ def main(argv=None):
         except Exception as e:  # noqa: BLE001
             print(f"report cache FAILED: {e}", file=sys.stderr)
         return 1 if failed else 0
+
+    if a.cmd and a.cmd.startswith("discover"):
+        from .config import settings as _settings
+        from .discovery import pipeline as _pl, sources as _src, stream as _stream
+        from .ingest import progress
+        cfg_d = _settings()
+        if a.cmd == "discover-add":
+            c = _src.add_manual(store, a.address, a.note, now_ms)
+            print(json.dumps(c.__dict__)); return 0
+        if a.cmd == "discover-import-vaults":
+            print(json.dumps(_src.import_vault_leaders(store, limit=a.limit, now_ms=now_ms))); return 0
+        if a.cmd == "discover-run":
+            res = _pl.run_pipeline(store, cfg_d, tier1_cap=a.tier1_cap, tier2_cap=a.tier2_cap, now_ms=now_ms, log=progress)
+            print(json.dumps(res, default=str)); return 0
+        if a.cmd == "discover-stream":
+            seeds = store.wallets()
+            seed_coins = {f.coin for w in seeds for f in store.fills(w) if f.is_perp}
+            if a.coins:
+                coins, srcs, skipped = sorted(set(a.coins.split(","))), {c: ["override"] for c in a.coins.split(",")}, []
+            else:
+                coins, srcs, skipped = _stream.select_coins(provider.post, seed_coins)
+            progress(f"stream: {len(coins)} coins ({sum(1 for v in srcs.values() if 'top30' in v)} top30, "
+                     f"{sum(1 for v in srcs.values() if 'seed' in v)} seed); skipped {skipped}")
+            from .discovery.ws import WebSocket
+            import signal
+            run = _stream.StreamRun(store, coins, srcs, seeds, skipped, ws_factory=lambda: WebSocket("api.hyperliquid.xyz"),
+                                    log=progress)
+            # launchd stops a job with SIGTERM: turn it into a normal exit so the run loop's `finally`
+            # flushes the buffered sightings and stamps the run as ended instead of dropping up to 30s.
+            def _term(signum, frame):
+                progress(f"stream: signal {signum}, flushing and stopping")
+                raise SystemExit(0)
+            signal.signal(signal.SIGTERM, _term)
+            signal.signal(signal.SIGINT, _term)
+            res = run.run(seconds=a.seconds)
+            print(json.dumps(res, default=str)); return 0
 
     if a.cmd == "diagnose":
         from .diagnose import diagnose

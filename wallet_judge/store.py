@@ -6,8 +6,8 @@ import sqlite3
 from dataclasses import asdict
 from typing import Optional
 
-from .models import (ApexInstance, Assignment, AssignmentEvent, Candle, Coverage, EquityPoint, Fill,
-                     FundingEvent, LedgerEvent)
+from .models import (ApexInstance, Assignment, AssignmentEvent, Candidate, CandidateEvent, Candle, Coverage,
+                     EquityPoint, Fill, FundingEvent, LedgerEvent, Sighting)
 from .trades import order_fills
 
 SCHEMA = """
@@ -38,6 +38,22 @@ CREATE TABLE IF NOT EXISTS assignment_events (seq INTEGER PRIMARY KEY AUTOINCREM
 CREATE TABLE IF NOT EXISTS instance_snapshots (instance_id TEXT, kind TEXT, time_ms INTEGER, data TEXT,
     PRIMARY KEY (instance_id, kind));
 CREATE TABLE IF NOT EXISTS report_cache (wallet TEXT PRIMARY KEY, computed_ms INTEGER, data TEXT);
+-- M2 discovery: candidates from activity, every sighting kept, evidence, and run accounting. Additive.
+CREATE TABLE IF NOT EXISTS candidates (address TEXT PRIMARY KEY, first_seen_ms INTEGER, last_seen_ms INTEGER,
+    status TEXT, evidence_level TEXT, profile TEXT, priority REAL, priority_reasons TEXT, next_due_ms INTEGER,
+    attempts INTEGER, last_error TEXT, screen_rule TEXT, decision TEXT, decision_note TEXT, decision_ms INTEGER);
+CREATE TABLE IF NOT EXISTS sightings (address TEXT, source TEXT, coin TEXT, minute_ms INTEGER, count INTEGER,
+    detail TEXT, PRIMARY KEY (address, source, coin, minute_ms));
+CREATE INDEX IF NOT EXISTS sightings_addr ON sightings (address, minute_ms);
+CREATE TABLE IF NOT EXISTS candidate_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, time_ms INTEGER, address TEXT,
+    kind TEXT, from_value TEXT, to_value TEXT, actor TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS tier1_evidence (address TEXT PRIMARY KEY, fetched_ms INTEGER, payload TEXT, metrics TEXT,
+    api_weight REAL);
+CREATE TABLE IF NOT EXISTS tier2_metrics (address TEXT PRIMARY KEY, computed_ms INTEGER, metrics TEXT);
+CREATE TABLE IF NOT EXISTS run_log (run_id TEXT PRIMARY KEY, kind TEXT, started_ms INTEGER, ended_ms INTEGER,
+    items INTEGER, failures INTEGER, api_weight REAL, backlog INTEGER, cap_hit INTEGER, detail TEXT);
+CREATE TABLE IF NOT EXISTS stream_runs (run_id TEXT PRIMARY KEY, started_ms INTEGER, ended_ms INTEGER, coins TEXT,
+    coin_sources TEXT, errors TEXT, frames INTEGER, trades INTEGER, sightings INTEGER, reconnects INTEGER);
 """
 
 
@@ -240,3 +256,111 @@ class Store:
     def report_cache_all(self) -> dict[str, tuple[int, dict]]:
         return {w: (t, json.loads(d)) for w, t, d in
                 self.db.execute("SELECT wallet, computed_ms, data FROM report_cache")}
+
+    # ---- M2 discovery ------------------------------------------------------------------------------
+    _CAND_COLS = ("address, first_seen_ms, last_seen_ms, status, evidence_level, profile, priority, priority_reasons, "
+                  "next_due_ms, attempts, last_error, screen_rule, decision, decision_note, decision_ms")
+
+    def put_candidate(self, c: Candidate):
+        self.db.execute(f"INSERT OR REPLACE INTO candidates ({self._CAND_COLS}) VALUES ({','.join('?' * 15)})",
+                        (c.address, c.first_seen_ms, c.last_seen_ms, c.status, c.evidence_level, c.profile, c.priority,
+                         c.priority_reasons, c.next_due_ms, c.attempts, c.last_error, c.screen_rule, c.decision,
+                         c.decision_note, c.decision_ms))
+        self.db.commit()
+
+    def candidate(self, address: str) -> Optional[Candidate]:
+        r = self.db.execute(f"SELECT {self._CAND_COLS} FROM candidates WHERE address=?", (address.lower(),)).fetchone()
+        return Candidate(*r) if r else None
+
+    def candidates(self, status: Optional[str] = None, decision: Optional[str] = None,
+                   order: str = "priority DESC, last_seen_ms DESC", limit: int = 100000) -> list[Candidate]:
+        where, args = [], []
+        if status:
+            where.append("status=?"); args.append(status)
+        if decision:
+            where.append("decision=?"); args.append(decision)
+        q = f"SELECT {self._CAND_COLS} FROM candidates" + (" WHERE " + " AND ".join(where) if where else "")
+        return [Candidate(*r) for r in self.db.execute(q + f" ORDER BY {order} LIMIT ?", args + [limit])]
+
+    def upsert_sightings(self, rows: list[Sighting]) -> int:
+        """Idempotent per (address, source, coin, minute): re-ingesting the same minute REPLACES the bucket
+        rather than double counting, so a stream restart over an overlap cannot inflate counts."""
+        self.db.executemany("INSERT OR REPLACE INTO sightings VALUES (?,?,?,?,?,?)",
+                            [(x.address, x.source, x.coin, x.minute_ms, x.count, x.detail) for x in rows])
+        self.db.commit()
+        return len(rows)
+
+    def sightings(self, address: str, limit: int = 5000) -> list[Sighting]:
+        return [Sighting(*r) for r in self.db.execute(
+            "SELECT address, source, coin, minute_ms, count, detail FROM sightings WHERE address=? "
+            "ORDER BY minute_ms DESC LIMIT ?", (address.lower(), limit))]
+
+    def sighting_summary(self, address: str) -> dict:
+        r = self.db.execute("SELECT COUNT(*), COALESCE(SUM(count),0), COUNT(DISTINCT coin), MIN(minute_ms), MAX(minute_ms), "
+                            "COUNT(DISTINCT minute_ms / 86400000), MAX(count), GROUP_CONCAT(DISTINCT source) "
+                            "FROM sightings WHERE address=?", (address.lower(),)).fetchone()
+        return {"buckets": r[0], "total_count": r[1], "distinct_coins": r[2], "first_ms": r[3], "last_ms": r[4],
+                "distinct_days": r[5], "peak_per_minute": r[6], "sources": sorted((r[7] or "").split(",")) if r[7] else []}
+
+    def add_candidate_event(self, e: CandidateEvent):
+        self.db.execute("INSERT INTO candidate_events (time_ms, address, kind, from_value, to_value, actor, detail) "
+                        "VALUES (?,?,?,?,?,?,?)", (e.time_ms, e.address, e.kind, e.from_value, e.to_value, e.actor, e.detail))
+        self.db.commit()
+
+    def candidate_events(self, address: Optional[str] = None, limit: int = 200) -> list[CandidateEvent]:
+        q = "SELECT time_ms, address, kind, from_value, to_value, actor, detail FROM candidate_events"
+        args: list = []
+        if address:
+            q += " WHERE address=?"; args.append(address.lower())
+        return [CandidateEvent(*r) for r in self.db.execute(q + " ORDER BY seq DESC LIMIT ?", args + [limit])]
+
+    def put_tier1(self, address: str, payload: dict, metrics: dict, api_weight: float, t: int):
+        self.db.execute("INSERT OR REPLACE INTO tier1_evidence VALUES (?,?,?,?,?)",
+                        (address, t, json.dumps(payload, default=str), json.dumps(metrics, default=str), api_weight))
+        self.db.commit()
+
+    def tier1(self, address: str) -> Optional[dict]:
+        r = self.db.execute("SELECT fetched_ms, metrics, api_weight FROM tier1_evidence WHERE address=?", (address.lower(),)).fetchone()
+        return {"fetched_ms": r[0], "metrics": json.loads(r[1]), "api_weight": r[2]} if r else None
+
+    def put_tier2(self, address: str, metrics: dict, t: int):
+        self.db.execute("INSERT OR REPLACE INTO tier2_metrics VALUES (?,?,?)", (address, t, json.dumps(metrics, default=str)))
+        self.db.commit()
+
+    def tier2(self, address: str) -> Optional[dict]:
+        r = self.db.execute("SELECT computed_ms, metrics FROM tier2_metrics WHERE address=?", (address.lower(),)).fetchone()
+        return {"computed_ms": r[0], "metrics": json.loads(r[1])} if r else None
+
+    def put_run(self, run_id: str, kind: str, started_ms: int, ended_ms: Optional[int], items: int, failures: int,
+                api_weight: float, backlog: int, cap_hit: bool, detail: dict):
+        self.db.execute("INSERT OR REPLACE INTO run_log VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (run_id, kind, started_ms, ended_ms, items, failures, api_weight, backlog, int(cap_hit),
+                         json.dumps(detail, default=str)))
+        self.db.commit()
+
+    def runs(self, kind: Optional[str] = None, limit: int = 50) -> list[dict]:
+        q = "SELECT run_id, kind, started_ms, ended_ms, items, failures, api_weight, backlog, cap_hit, detail FROM run_log"
+        args: list = []
+        if kind:
+            q += " WHERE kind=?"; args.append(kind)
+        return [{"run_id": r[0], "kind": r[1], "started_ms": r[2], "ended_ms": r[3], "items": r[4], "failures": r[5],
+                 "api_weight": r[6], "backlog": r[7], "cap_hit": bool(r[8]), "detail": json.loads(r[9] or "{}")}
+                for r in self.db.execute(q + " ORDER BY started_ms DESC LIMIT ?", args + [limit])]
+
+    def put_stream_run(self, run_id: str, started_ms: int, ended_ms: Optional[int], coins: list[str], coin_sources: dict,
+                       errors: list, frames: int, trades: int, sightings: int, reconnects: int):
+        self.db.execute("INSERT OR REPLACE INTO stream_runs VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (run_id, started_ms, ended_ms, json.dumps(coins), json.dumps(coin_sources), json.dumps(errors),
+                         frames, trades, sightings, reconnects))
+        self.db.commit()
+
+    def stream_runs(self, limit: int = 20) -> list[dict]:
+        return [{"run_id": r[0], "started_ms": r[1], "ended_ms": r[2], "coins": json.loads(r[3]), "coin_sources": json.loads(r[4]),
+                 "errors": json.loads(r[5]), "frames": r[6], "trades": r[7], "sightings": r[8], "reconnects": r[9]}
+                for r in self.db.execute("SELECT * FROM stream_runs ORDER BY started_ms DESC LIMIT ?", (limit,))]
+
+    def day_counts(self, kind: str, day_start_ms: int) -> tuple[int, float]:
+        """Items processed and API weight charged by runs of `kind` since day_start_ms - the cap accounting."""
+        r = self.db.execute("SELECT COALESCE(SUM(items),0), COALESCE(SUM(api_weight),0) FROM run_log WHERE kind=? AND started_ms>=?",
+                            (kind, day_start_ms)).fetchone()
+        return int(r[0]), float(r[1])

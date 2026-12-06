@@ -104,6 +104,34 @@ the read-only managed-mode check. Apex tokens are read from the environment vari
 The CLI, `ingest` and the launchd job stay standard-library only and never import the web stack. The
 daily ingest now also writes each wallet's report to `report_cache`, which is what the UI shows.
 
+## Discovery (M2: find traders from activity, not a leaderboard)
+
+Candidates enter from **public activity**: the Hyperliquid `trades` WebSocket feed (every trade carries its
+two counterparties) on the top-30 perps by 24h volume plus every coin the seed wallets trade, and the public
+vault list (leaders). Manual entry stays. **No leaderboard** is used, required, or fallen back on. The exact
+coin set and timestamp of every stream run is recorded (`stream_runs`) so coverage is reproducible.
+
+Every observation is kept as a sighting aggregated per address/coin/minute with its count and side/slot
+information - a sighting is not a trade, and sighting frequency is never a quality score. A staged funnel then
+spends a bounded API budget: **Tier 1** (one `portfolio` call + an all-dex equity read, ~22-42 weight) gives
+longevity evidence from the exchange's weekly P&L series - **labelled a proxy, never mixed with fill-derived
+numbers**; **Tier 2** is the existing full ingest and the approved scoring (~1,800 weight, ~1 min). Daily caps
+(`WJ_TIER1_DAILY_CAP=5000`, `WJ_TIER2_DAILY_CAP=20`) are enforced across runs and a cap being hit is logged
+with the backlog. Consistency metrics (active months, positive-month share, best-month share of gains, drawdown,
+round trips) are **evidence and queue-priority inputs, not gates**; market-maker-like wallets are labelled and
+deprioritised, never removed; the only automatic screens are for non-traders (`is_vault`, `empty_account`)
+and are reversible. Your decisions (`shortlisted | watching | rejected`) live in a separate field the
+pipeline never touches.
+
+```sh
+python3 -m wallet_judge.cli discover-stream --seconds 120     # bounded; omit --seconds to run until killed
+python3 -m wallet_judge.cli discover-import-vaults --limit 50
+python3 -m wallet_judge.cli discover-run --tier1-cap 25 --tier2-cap 1
+python3 -m wallet_judge.cli discover-add 0xWALLET --note "why"
+```
+
+`scripts/com.hlwalletjudge.discover-{stream,run}.plist` are prepared but **not loaded**.
+
 ## Tests
 
 ```sh

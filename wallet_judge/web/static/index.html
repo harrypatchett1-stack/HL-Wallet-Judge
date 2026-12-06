@@ -8,63 +8,80 @@
 </head>
 <body>
 <header>
-  <h1>Wallet Finder <span class="muted">M1 · evaluate → select → assign</span></h1>
-  <div id="guards" class="guards"></div>
+  <h1>Wallet Finder <span class="muted">discover → evaluate → decide</span></h1>
+  <nav>
+    <a href="#candidates" data-view="candidates">Candidates</a>
+    <a href="#compare" data-view="compare">Compare</a>
+    <a href="#runs" data-view="runs">Runs &amp; budget</a>
+  </nav>
+  <div id="counts" class="guards"></div>
 </header>
 
 <main>
-  <section id="instances-panel">
-    <div class="row between">
-      <h2>Apex instances</h2>
-      <div>
-        <button id="refresh-all" class="secondary">Refresh instances</button>
+  <section id="view-candidates">
+    <div class="row between wrap">
+      <h2>Candidates <span class="muted small">found from public activity · no leaderboard</span></h2>
+      <div class="row wrap">
+        <select id="f-status"><option value="">any status</option>
+          <option>new</option><option>tier1_pending</option><option>tier1_done</option><option>queued</option>
+          <option>evaluating</option><option>evaluated</option><option>failed</option><option>screened_out</option></select>
+        <select id="f-decision"><option value="">any decision</option>
+          <option>undecided</option><option>shortlisted</option><option>watching</option><option>rejected</option></select>
+        <select id="f-profile"><option value="">all profiles</option><option value="">regular only</option><option value="market-maker-like">market-maker-like</option></select>
+        <label class="small muted"><input type="checkbox" id="f-evaluated-only"> evaluated only</label>
+        <button id="reload" class="secondary">Reload</button>
       </div>
     </div>
-    <p class="muted small">Each instance is an independent trader: its own roster, capital and settings. Figures are read from that instance and never merged.</p>
-    <table id="instances"><thead><tr>
-      <th>Instance</th><th>Paper</th><th>Equity $</th><th>Realised $</th><th>Committed $</th><th>Open</th>
-      <th>Follows</th><th>Managed mode</th><th>Discrepancies</th><th>Refreshed</th>
+    <p class="muted small">Tier 1 figures are a <b>proxy</b> from the exchange's weekly P&amp;L series. Tier 2 figures come from the wallet's public fills and the approved scoring. They are shown separately and are not equivalent. Nothing here is a ranking score; “why next” is the queue order and its reasons.</p>
+    <div class="scroll">
+    <table id="cands"><thead><tr>
+      <th></th><th>Wallet</th><th>Why it entered</th><th>Status / evidence</th><th>Why next</th>
+      <th colspan="4" class="grp">Tier 1 · weekly P&amp;L proxy</th>
+      <th colspan="6" class="grp">Tier 2 · fills (approved definitions)</th>
+      <th>Decision</th><th></th>
+    </tr><tr class="sub">
+      <th></th><th></th><th></th><th></th><th></th>
+      <th>age</th><th>active mo</th><th>pos %</th><th>best-mo share</th>
+      <th>active mo</th><th>pos %</th><th>best-mo share</th><th>trades</th><th>net $</th><th>labels</th>
+      <th></th><th></th>
     </tr></thead><tbody></tbody></table>
-    <details class="add">
-      <summary>Add an instance</summary>
-      <form id="add-instance" class="grid">
-        <label>id <input name="id" placeholder="apex1" required pattern="[a-z0-9][a-z0-9_-]{0,31}"></label>
-        <label>label <input name="label" placeholder="Apex 1 (paper)"></label>
-        <label>base URL <input name="base_url" placeholder="http://127.0.0.1:8053" required></label>
-        <label>token env var <input name="token_env" placeholder="WF_APPLY_TOKEN_APEX1 (optional)"></label>
-        <label>expected port <input name="port" placeholder="8053 (optional)"></label>
-        <button type="submit">Add</button>
-      </form>
-    </details>
-  </section>
-
-  <section id="wallets-panel">
-    <h2>Evaluated wallets <span class="muted small">from the daily ingest's report cache</span></h2>
-    <table id="wallets"><thead><tr>
-      <th></th><th>Wallet</th><th>Months</th><th>w/ Impact %</th><th>Net P&amp;L $</th><th>Repeatability</th>
-      <th>Early edge</th><th>Velocity</th><th>Copyable</th><th>History</th><th>Flags</th><th>Assigned to</th>
-    </tr></thead><tbody></tbody></table>
-    <div class="row assign">
-      <span id="selected-count" class="muted">0 selected</span>
-      <select id="assign-instance"><option value="">assign to instance…</option></select>
-      <button id="record-intents">Record intent</button>
     </div>
+    <details class="add"><summary>Add a wallet manually</summary>
+      <form id="add-manual" class="row wrap">
+        <input name="address" placeholder="0x…" required pattern="0x[0-9a-fA-F]{40}" size="46">
+        <input name="note" placeholder="where it came from"><button type="submit">Add</button>
+      </form></details>
   </section>
 
-  <section id="assignments-panel">
-    <h2>Assignments <span class="muted small">intent vs. what the instance actually follows</span></h2>
-    <table id="assignments"><thead><tr>
-      <th>Wallet</th><th>Instance</th><th>State</th><th>Discrepancies</th><th>Actions</th>
-    </tr></thead><tbody></tbody></table>
-    <div id="push-result" class="result" hidden></div>
+  <section id="view-wallet" hidden>
+    <a href="#candidates" class="small">← candidates</a>
+    <h2 id="w-title"></h2>
+    <div id="w-banner" class="banner"></div>
+    <div class="cols">
+      <div><h3>Why it entered</h3><div id="w-why"></div></div>
+      <div><h3>Decision</h3><div id="w-decide"></div></div>
+    </div>
+    <div class="cols">
+      <div><h3>Tier 1 · weekly P&amp;L <span class="badge warn">proxy</span></h3><div id="w-t1"></div></div>
+      <div><h3>Tier 2 · fills <span class="badge ok">approved basis</span></h3><div id="w-t2"></div></div>
+    </div>
+    <h3>Monthly table (approved report)</h3><div id="w-months" class="scroll"></div>
+    <h3>Round trips</h3><div id="w-rts" class="scroll"></div>
+    <h3>Open positions</h3><div id="w-pos"></div>
+    <h3>Raw fills <span class="muted small" id="w-fills-n"></span></h3><div id="w-fills" class="scroll"></div>
+    <h3>History</h3><div id="w-events" class="scroll"></div>
   </section>
 
-  <section id="events-panel">
-    <h2>Audit trail</h2>
-    <table id="events"><thead><tr><th>Time</th><th>Wallet</th><th>Instance</th><th>Action</th><th>Dry run</th><th>Confirmed</th><th>Outcome</th><th>Detail</th></tr></thead><tbody></tbody></table>
+  <section id="view-compare" hidden>
+    <h2>Compare <span class="muted small">select wallets on the Candidates tab (up to 6)</span></h2>
+    <div id="cmp" class="scroll"></div>
+  </section>
+
+  <section id="view-runs" hidden>
+    <h2>Runs &amp; budget</h2>
+    <div id="runs"></div>
   </section>
 </main>
-
 <div id="toast" hidden></div>
 <script src="/static/app.js"></script>
 </body>

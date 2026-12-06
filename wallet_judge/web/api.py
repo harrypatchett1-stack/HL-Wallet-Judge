@@ -2,6 +2,7 @@
 testable with the standard library and the launchd/ingest path never imports the web stack."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -179,3 +180,160 @@ def events(store: Store, limit: int = 200, instance_id: Optional[str] = None) ->
 def guards(settings: Settings) -> dict:
     return {"allow_live_writes": settings.allow_live_writes, "allow_multi_instance": settings.allow_multi_instance,
             "isolation_test": "docs/ISOLATION_TEST.md", "managed_mode": "docs/MANAGED_MODE.md"}
+
+
+# =====================================================================================================
+# M2 discovery: candidates, evidence, trades, decisions, runs. Plain dicts; no FastAPI here.
+# =====================================================================================================
+from ..discovery import pipeline as _pl                      # noqa: E402
+from ..discovery.sources import add_manual as _add_manual   # noqa: E402
+from ..trades import build_round_trips, positions_at         # noqa: E402
+
+
+def _why_entered(store: Store, address: str) -> list[dict]:
+    """Provenance straight from sightings: per source, what was observed. Nothing summarised away."""
+    rows = store.sightings(address, limit=5000)
+    by: dict[str, dict] = {}
+    for r in rows:
+        d = by.setdefault(r.source, {"source": r.source, "buckets": 0, "count": 0, "coins": {}, "first_ms": r.minute_ms,
+                                      "last_ms": r.minute_ms, "seed_counterparties": set(), "vaults": [], "notes": []})
+        d["buckets"] += 1; d["count"] += r.count
+        d["first_ms"], d["last_ms"] = min(d["first_ms"], r.minute_ms), max(d["last_ms"], r.minute_ms)
+        try:
+            det = json.loads(r.detail or "{}")
+        except ValueError:
+            det = {}
+        if r.source == "ws_trades":
+            d["coins"][r.coin] = d["coins"].get(r.coin, 0) + r.count
+            d["seed_counterparties"].update(det.get("seed_counterparties") or [])
+        elif r.source == "vault":
+            d["vaults"].append({"vault": r.coin, "name": det.get("name"), "tvl": det.get("tvl"), "created_ms": det.get("created_ms"),
+                                "is_closed": det.get("is_closed")})
+        elif r.source == "manual":
+            d["notes"].append(det.get("note", ""))
+    out = []
+    for d in by.values():
+        d["seed_counterparties"] = sorted(d["seed_counterparties"])
+        d["coins"] = dict(sorted(d["coins"].items(), key=lambda kv: -kv[1])[:12])
+        out.append(d)
+    return sorted(out, key=lambda d: d["source"])
+
+
+def candidate_row(store: Store, c, with_why: bool = True) -> dict:
+    t1, t2, rc = store.tier1(c.address), store.tier2(c.address), store.report_cache(c.address)
+    rep = rc[1] if rc else None
+    row = {**c.__dict__, "sighting_summary": store.sighting_summary(c.address),
+           "tier1": t1["metrics"] if t1 else None, "tier1_fetched_ms": t1["fetched_ms"] if t1 else None,
+           "tier2": t2["metrics"] if t2 else None, "tier2_computed_ms": t2["computed_ms"] if t2 else None,
+           "approved": None, "report_computed_ms": rc[0] if rc else None}
+    if rep:
+        row["approved"] = {"repeatability": (rep.get("repeatability") or {}).get("label"),
+                           "early_edge": (rep.get("early_edge") or {}).get("label"),
+                           "velocity": (rep.get("velocity") or {}).get("label") if isinstance(rep.get("velocity"), dict) else None,
+                           "months_with_impact_pct": (rep.get("impact_summary") or {}).get("months_with_impact_pct"),
+                           "active_months": (rep.get("impact_summary") or {}).get("active_months"),
+                           "total_net_pnl_usd": (rep.get("impact_summary") or {}).get("total_net_pnl_usd"),
+                           "completeness": (rep.get("coverage") or {}).get("completeness"), "flags": rep.get("flags", [])}
+    if with_why:
+        row["why_entered"] = _why_entered(store, c.address)
+    return row
+
+
+def candidates_overview(store: Store, status: Optional[str] = None, decision: Optional[str] = None,
+                        profile: Optional[str] = None, limit: int = 500) -> list[dict]:
+    rows = []
+    for c in store.candidates(status=status, decision=decision, limit=limit * 3):
+        if profile is not None and c.profile != profile:
+            continue
+        rows.append(candidate_row(store, c, with_why=True))
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def candidate_counts(store: Store) -> dict:
+    by_status = {r[0]: r[1] for r in store.db.execute("SELECT status, COUNT(*) FROM candidates GROUP BY status")}
+    by_decision = {r[0]: r[1] for r in store.db.execute("SELECT decision, COUNT(*) FROM candidates GROUP BY decision")}
+    by_evidence = {r[0]: r[1] for r in store.db.execute("SELECT evidence_level, COUNT(*) FROM candidates GROUP BY evidence_level")}
+    new_24h = store.db.execute("SELECT COUNT(*) FROM candidates WHERE first_seen_ms >= ?", (int(time.time() * 1000) - 86_400_000,)).fetchone()[0]
+    return {"by_status": by_status, "by_decision": by_decision, "by_evidence": by_evidence, "new_24h": new_24h,
+            "total": sum(by_status.values())}
+
+
+def trade_view(store: Store, address: str, fills_limit: int = 200, fills_offset: int = 0) -> Optional[dict]:
+    """Round trips, open positions and raw fills - framed by what the public fills DO cover. Never implies
+    the full account: the banner carries completeness, the covered window, and the live reconciliation."""
+    a = address.lower()
+    fills = store.fills(a)
+    if not fills:
+        return None
+    perp = [f for f in fills if f.is_perp]
+    cov = store.coverage(a, "fills")
+    recon = next((n for n in (cov.notes if cov else []) if n.startswith("positions reconciliation")), None)
+    rts = build_round_trips(perp)
+    marks = store.latest_marks()
+    pos = positions_at(perp, 2 ** 62)
+    return {
+        "banner": {"source": "public Hyperliquid perp fills via userFillsByTime", "fills_from_ms": fills[0].time_ms,
+                   "fills_to_ms": fills[-1].time_ms, "perp_fills": len(perp),
+                   "completeness": cov.completeness if cov else "unknown", "coverage_notes": cov.notes if cov else [],
+                   "reconciliation": recon, "scope": "HIP-3 dexes included; spot and other venues excluded",
+                   "pnl_caption": "realised P&L on observed perp fills - not account P&L"},
+        "round_trips": [{"coin": r.coin, "direction": r.direction, "open_ms": r.open_ms, "close_ms": r.close_ms,
+                         "closed_pnl": round(r.closed_pnl, 2), "fees": round(r.fees, 2), "net_pnl": round(r.net_pnl, 2),
+                         "fills": r.fill_count, "status": r.close_status, "opened_before_data": r.opened_before_data}
+                        for r in sorted(rts, key=lambda r: -(r.close_ms or r.open_ms))],
+        "open_positions": [{"coin": c, "size": p.size, "avg_entry": p.avg_entry,
+                            "mark": (marks.get(c) or (None, None))[1], "entry_known": p.avg_entry is not None}
+                           for c, p in sorted(pos.items())],
+        "fills_total": len(perp),
+        "fills": [{"time_ms": f.time_ms, "coin": f.coin, "dir": f.dir, "side": f.side, "px": f.px, "sz": f.sz,
+                   "start_position": f.start_position, "closed_pnl": f.closed_pnl, "fee": f.fee, "builder_fee": f.builder_fee,
+                   "tid": f.tid, "liquidation": f.liquidation}
+                  for f in list(reversed(perp))[fills_offset:fills_offset + fills_limit]],
+    }
+
+
+def candidate_detail(store: Store, address: str) -> Optional[dict]:
+    c = store.candidate(address)
+    if c is None:
+        return None
+    row = candidate_row(store, c, with_why=True)
+    rc = store.report_cache(c.address)
+    row["report"] = rc[1] if rc else None
+    row["events"] = [e.__dict__ for e in store.candidate_events(c.address, limit=100)]
+    return row
+
+
+def compare(store: Store, addresses: list[str]) -> list[dict]:
+    out = []
+    for a in addresses[:6]:
+        c = store.candidate(a)
+        if c:
+            out.append(candidate_row(store, c, with_why=False))
+    return out
+
+
+def decide(store: Store, payload: dict) -> dict:
+    c = _pl.set_decision(store, str(payload.get("address") or ""), str(payload.get("decision") or ""),
+                         str(payload.get("note") or ""))
+    return candidate_row(store, c, with_why=False)
+
+
+def unscreen(store: Store, address: str) -> dict:
+    return candidate_row(store, _pl.unscreen(store, address), with_why=False)
+
+
+def queue_now(store: Store, address: str) -> dict:
+    return candidate_row(store, _pl.queue_now(store, address), with_why=False)
+
+
+def add_manual_candidate(store: Store, payload: dict) -> dict:
+    return candidate_row(store, _add_manual(store, str(payload.get("address") or ""), str(payload.get("note") or "")))
+
+
+def runs_overview(store: Store) -> dict:
+    now_ms = int(time.time() * 1000); day0 = now_ms - now_ms % 86_400_000
+    t1, _ = store.day_counts("tier1", day0); t2, _ = store.day_counts("tier2", day0)
+    return {"today": {"tier1_done": t1, "tier2_done": t2}, "pipeline_runs": store.runs("pipeline", 20),
+            "stream_runs": store.stream_runs(10)}

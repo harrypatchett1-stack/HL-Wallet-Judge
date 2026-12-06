@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- PREPARED, NOT LOADED (Harry, 2026-12-06). Hourly bounded Tier 0/1/2 pass; the daily caps
+     (WJ_TIER1_DAILY_CAP=5000, WJ_TIER2_DAILY_CAP=20) are enforced across runs via run_log, never silently.
+     Runs REST calls through the single WeightLimiter; keep it the ONLY scheduled REST caller besides ingest. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.hlwalletjudge.discover-run</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>-m</string><string>wallet_judge.cli</string><string>discover-run</string>
+    </array>
+    <key>WorkingDirectory</key><string>/Users/harrypatchett/hl-wallet-judge</string>
+    <key>StartInterval</key><integer>3600</integer>
+    <key>StandardOutPath</key><string>/Users/harrypatchett/Library/Logs/hl-wallet-judge/discover-run.log</string>
+    <key>StandardErrorPath</key><string>/Users/harrypatchett/Library/Logs/hl-wallet-judge/discover-run.log</string>
+    <key>ProcessType</key><string>Background</string>
+    <key>LowPriorityIO</key><true/>
+</dict>
+</plist>
