@@ -6,6 +6,7 @@ from .models import AssetMeta, Coverage
 from .scoring.impact import EquityConfig, month_key, monthly_buckets
 from .scoring.repeatability import repeatability_from_months
 from .scoring.velocity import VelocityIndex, wallet_velocity
+from .scoring.early_edge import early_edge
 from .store import Store
 from .trades import build_orders
 
@@ -58,6 +59,7 @@ def wallet_report(store: Store, wallet: str, my_equity: MyEquitySnapshots,
         "velocity": (wallet_velocity(build_orders(fills), velocity_index, month_key,
                                      since_ms=now_ms - 365 * 86_400_000).to_dict()
                      if velocity_index is not None else "NO_CANDLE_DATA: run the candles command"),
-        "early_edge": "PENDING_APPROVAL",
+        "early_edge": early_edge(build_orders(fills), {c: cs for c, cs in store.candles("5m").items()
+                                                      if c in {f.coin for f in fills}}).to_dict(),
         "copyability": copy,
     }

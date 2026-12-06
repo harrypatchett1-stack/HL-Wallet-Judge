@@ -6,7 +6,7 @@ Ranks Hyperliquid wallets on separate dimensions, never blended into one score:
 2. **Consistency** of Impact across calculable months (repeatability: a screening filter on historical results, not a prediction)
 3. **Copyability** at the same % of equity as the source wallet, with your dated equity and a $10 minimum
 4. **Market velocity**: how fast the traded assets move (4h candles, percentile vs all perps)
-5. **Early-entry edge** (*pending approval*)
+5. **Early-entry edge**: does a delayed copy entry still catch a move? (5m candles, ~17 days)
 
 Data comes only from the Hyperliquid public Info API in v1. Providers sit behind
 `wallet_judge/providers/base.py`, so a paid provider can be added without touching scoring.
@@ -66,7 +66,13 @@ Live calls need a machine that can reach `api.hyperliquid.xyz` (your Mac).
   the 42 completed bars (7 days) before an entry, ranked as a percentile against every perp with data at that
   bar (min 10). Wallet = notional-weighted mean percentile over the last 12 months (and per month).
   High ≥ 70, Medium 40–70, Low < 40; Insufficient if < 80% of entries have data.
-- **Early edge**: definition under review; not implemented.
+- **Early edge (v3)**: copy entry C0 = first 5m close at/after the wallet's entry (a 0–5 min delay *proxy*,
+  not a model of real execution). Gross = d × (C60 − C0)/C0 in bps, C60 = 5m close 60 min after C0. Net est. =
+  gross − 9 bps (two base-tier taker fees only; no slippage, funding or extra delay). Entries in the same
+  coin/direction within 1h of a cluster's first entry are merged. Labels: `insufficient_data` (< 30 eligible,
+  neutral) → `no_delayed_entry_edge` (hit rate < 55% or median gross ≤ 0) → `not_positive_after_fees` (median
+  net ≤ 0) → `positive_delayed_entry_edge`. Run-up and delay cost are context only. Hyperliquid keeps ~17 days
+  of 5m candles; `ingest` stores them each run so the window grows.
 
 ## Tests
 

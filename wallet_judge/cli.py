@@ -61,7 +61,17 @@ def print_wallet(r):
         print(f"  definition: {v['definition']}")
     else:
         print(f"velocity: {v}")
-    print("early edge: pending approval of definition")
+    e = r["early_edge"]
+    f = lambda x, u="": "N/A" if x is None else f"{x:+.1f}{u}"
+    hr = "N/A" if e["hit_rate"] is None else f"{e['hit_rate']:.0%}"
+    wd = "N/A" if e["window_days"] is None else f"{e['window_days']:.1f} days"
+    print(f"early edge (separate metric): {e['label'].upper()}: {e['reason']}")
+    print(f"  eligible {e['eligible_entries']}/{e['total_entries']} entries, hit rate {hr}, median gross "
+          f"{f(e['median_gross_bps'], ' bps')}, median after est. fees {f(e['median_net_bps'], ' bps')}")
+    print(f"  context: median run-up {f(e['median_runup_bps'], ' bps')}, median delay cost "
+          f"{f(e['median_delay_cost_bps'], ' bps')}; 5m data window {wd}")
+    print(f"  {e['delay_note']} {e['cost_note']}")
+    print(f"  {e['limitation']}")
     c = r["copyability"]
     if c:
         cs = c["summary"]
@@ -135,13 +145,13 @@ def main(argv=None):
         return 0
     # "rank" is a side-by-side table only. No combined score and no sort by a blended metric
     # until Harry approves one. Listed in the order wallets were added.
-    print(f"{'wallet':44} {'active mo':>9} {'mo w/ %':>7} {'net P&L $':>16} {'repeatability':>18} {'velocity':>12} {'copyable':>9}  flags")
+    print(f"{'wallet':44} {'active mo':>9} {'mo w/ %':>7} {'net P&L $':>16} {'repeatability':>18} {'velocity':>12} {'early edge':>28} {'copyable':>9}  flags")
     for r in reports:
         s, c = r["impact_summary"], r["copyability"]
         vl = r["velocity"]["label"] if isinstance(r["velocity"], dict) else "no data"
         cp = "—" if not c or c["summary"]["copyable_pct"] is None else f"{c['summary']['copyable_pct'] * 100:.0f}%"
         print(f"{r['wallet']:44} {s['active_months']:>9} {s['months_with_impact_pct']:>7} "
-              f"{_money(s['total_net_pnl_usd']):>16} {r['repeatability']['label']:>18} {vl:>12} {cp:>9}  {','.join(r['flags'])}")
+              f"{_money(s['total_net_pnl_usd']):>16} {r['repeatability']['label']:>18} {vl:>12} {r['early_edge']['label']:>28} {cp:>9}  {','.join(r['flags'])}")
     return 0
 
 

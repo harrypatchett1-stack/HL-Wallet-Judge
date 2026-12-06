@@ -48,6 +48,11 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
     store.put_coverage(ecov, now_ms)
 
     marks = fetch_month_end_marks(provider, store, all_fills, now_ms)
+    # Early edge: collect 5m candles for coins this wallet traded recently. Hyperliquid keeps ~17 days,
+    # so running ingest regularly is what builds a longer 5m history.
+    recent = sorted({f.coin for f in all_fills if f.is_perp and f.time_ms >= now_ms - 18 * DAY_MS})
+    if recent:
+        ingest_candles(provider, store, "5m", 18, now_ms, coins=recent, log=None)
 
     return {"month_end_marks": marks, "wallet": wallet, "new_fills": len(fills), "total_fills": len(all_fills),
             "truncated": merged.truncated, "funding": len(funding), "ledger": len(ledger), "equity_points": len(eq)}
@@ -92,10 +97,11 @@ def ingest_candles(provider: DataProvider, store: Store, interval: str = "4h", d
         try:
             cs = provider.candles(coin, interval, start, now_ms)
         except Exception as e:  # noqa: BLE001 - one bad coin must not stop the backfill
-            log(f"{coin}: candles failed: {e}")
+            if log is not None:
+                log(f"{coin}: candles failed: {e}")
             continue
         store.put_candles(cs)
         total += len(cs)
-        if log and (i + 1) % 25 == 0:
+        if log is not None and (i + 1) % 25 == 0:
             log(f"{i + 1}/{len(coins)} coins, {total} candles")
     return total
