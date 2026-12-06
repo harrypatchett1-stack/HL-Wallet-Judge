@@ -296,3 +296,40 @@ class SignNormalisation(unittest.TestCase):
         self.assertEqual(positions_at(fs, ms("2026-02-01")), {})
         rts = build_round_trips(fs)
         self.assertEqual([r.close_status for r in rts], ["closed"])
+
+
+def raw(t_ms, side, sz, start, tid, coin="BTC", dir="", pnl=0.0):
+    """A fill with an explicit tid: Hyperliquid's tid is a random id, not a sequence."""
+    return Fill(W, t_ms, coin, side, 100.0, sz, dir, start, pnl, 0.0, 0.0, 1, tid)
+
+
+class ExecutionOrder(unittest.TestCase):
+    """Every fill of one order carries the same millisecond, so same-ms fills must be ordered by
+    chaining startPosition -> end position, not by tid."""
+
+    def test_same_ms_fills_are_chained_not_tid_sorted(self):
+        from wallet_judge.trades import order_fills, positions_at
+        t = ms("2026-01-02")
+        close = [raw(t + 1, "A", 4, 10, tid=50, dir="Close Long"),
+                 raw(t + 1, "A", 3, 6, tid=10, dir="Close Long"),
+                 raw(t + 1, "A", 2, 3, tid=99, dir="Close Long"),
+                 raw(t + 1, "A", 1, 1, tid=30, dir="Close Long", pnl=7)]
+        fs = [raw(t, "B", 10, 0, tid=70, dir="Open Long")] + close
+        self.assertEqual([f.start_position for f in order_fills(fs)], [0, 10, 6, 3, 1])
+        self.assertEqual(positions_at(fs, t + 2), {})          # flat, as the exchange reports
+        rts = build_round_trips(fs)
+        self.assertEqual([(r.close_status, r.fill_count) for r in rts], [("closed", 5)])
+
+    def test_open_and_close_inside_one_ms_is_not_read_as_truncated(self):
+        from wallet_judge.trades import coins_starting_mid_position, order_fills
+        t = ms("2026-01-02")
+        fs = [raw(t, "A", 5, 5, tid=9, dir="Close Long", pnl=3),       # lower tid, but happens second
+              raw(t, "B", 5, 0, tid=80, dir="Open Long")]
+        self.assertEqual([f.start_position for f in order_fills(fs)], [0, 5])
+        self.assertEqual(coins_starting_mid_position(fs), [])
+
+    def test_unchainable_fills_keep_a_deterministic_order(self):
+        from wallet_judge.trades import order_fills
+        t = ms("2026-01-02")
+        fs = [raw(t, "A", 1, 4, tid=40), raw(t, "A", 1, 9, tid=20)]    # a gap: neither follows the other
+        self.assertEqual([f.tid for f in order_fills(fs)], [20, 40])

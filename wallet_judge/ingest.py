@@ -6,7 +6,7 @@ import time
 
 from .models import Coverage
 from .scoring.impact import month_bounds, month_key, months_between
-from .trades import positions_at
+from .trades import coins_starting_mid_position, positions_at
 
 DAY_MS = 86_400_000
 
@@ -30,12 +30,14 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
     fills, cov = provider.fills(wallet, start_ms=since)
     store.put_fills(fills)
     all_fills = store.fills(wallet)
-    # Truncation is judged on the full fetch from time 0; later incremental fetches can't change it.
-    truncated = cov.truncated if (prev is None or since == 0) else prev.truncated
-    keep = [n for n in (prev.notes if prev else []) if n.startswith("history starts mid-position")]
+    # Truncation is re-judged from everything we hold, so an incremental run can clear a stale flag.
+    mid = coins_starting_mid_position(all_fills)
+    notes = [n for n in cov.notes if not n.startswith("history")]
+    if mid:
+        notes.append(f"history starts mid-position in {len(mid)} coin(s) "
+                     f"({', '.join(mid[:8])}{'…' if len(mid) > 8 else ''}): earlier fills not returned")
     merged = Coverage(wallet, "fills", all_fills[0].time_ms if all_fills else None,
-                      all_fills[-1].time_ms if all_fills else None, len(all_fills), truncated,
-                      (keep if since else []) + [n for n in cov.notes if since == 0 or not n.startswith("history")])
+                      all_fills[-1].time_ms if all_fills else None, len(all_fills), bool(mid), notes)
     store.put_coverage(merged, now_ms)
 
     # Reconcile positions rebuilt from fills against the live account. A mismatch means fills are

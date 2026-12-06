@@ -7,6 +7,7 @@ from dataclasses import asdict
 from typing import Optional
 
 from .models import Candle, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
+from .trades import order_fills
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS fills (wallet TEXT, tid INTEGER, oid INTEGER, time_ms INTEGER, data TEXT,
@@ -72,8 +73,9 @@ class Store:
 
     # reads
     def fills(self, wallet: str) -> list[Fill]:
-        return [Fill(**json.loads(r[0])) for r in
+        rows = [Fill(**json.loads(r[0])) for r in
                 self.db.execute("SELECT data FROM fills WHERE wallet=? ORDER BY time_ms, tid", (wallet,))]
+        return order_fills(rows)
 
     def funding(self, wallet: str) -> list[FundingEvent]:
         return [FundingEvent(wallet, t, c, u) for t, c, u in

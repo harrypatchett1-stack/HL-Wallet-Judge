@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from statistics import median
 
 from .store import Store
-from .trades import positions_at
+from .trades import order_fills, positions_at
 
 H = 3_600_000
 
@@ -52,7 +52,7 @@ def diagnose(store: Store, wallet: str | None = None) -> None:
                 sign[f"other dir '{f.dir}'"] += 1
         print("startPosition sign check:", dict(sign))
         last_end, breaks, first_mid = {}, Counter(), []
-        for f in sorted(fills, key=lambda x: (x.time_ms, x.tid)):
+        for f in order_fills(fills):
             s0 = f.signed_start
             if f.coin not in last_end:
                 if s0 != 0:

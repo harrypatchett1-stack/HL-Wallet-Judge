@@ -9,6 +9,7 @@ from collections import deque
 from typing import Callable, Optional
 
 from ..models import AssetMeta, Candle, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
+from ..trades import coins_starting_mid_position
 from .base import DataProvider
 
 INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -186,10 +187,7 @@ class HyperliquidProvider(DataProvider):
         # 10k cap is NOT used as a truncation signal. The real signal: a coin whose earliest returned fill
         # already starts from a non-zero position means older fills exist that we didn't get.
         if start_ms == 0 and fills:
-            first: dict[str, Fill] = {}
-            for f in fills:
-                first.setdefault(f.coin, f)
-            mid = sorted(c for c, f in first.items() if abs(f.signed_start) > 0 and f.is_perp)
+            mid = coins_starting_mid_position(fills)
             if mid:
                 cov.truncated = True
                 cov.notes.append(f"history starts mid-position in {len(mid)} coin(s) "

@@ -7,6 +7,61 @@ from typing import Iterable
 from .models import Fill
 
 
+# ---- Execution order of fills ----------------------------------------------------------------
+
+def _chains_from(f: Fill, target: float) -> bool:
+    return abs(f.signed_start - target) <= 1e-9 * max(1.0, abs(target), f.sz)
+
+
+def _chain_head(pool: list[Fill]) -> Fill:
+    """The fill in a same-millisecond group that no other fill in the group leads into."""
+    for f in pool:
+        if not any(g is not f and _chains_from(f, g.signed_start + g.signed_delta) for g in pool):
+            return f
+    flat = [f for f in pool if f.signed_start == 0]      # opened and closed inside one millisecond
+    return flat[0] if flat else pool[0]
+
+
+def order_fills(fills: Iterable[Fill]) -> list[Fill]:
+    """Fills in execution order.
+
+    Hyperliquid stamps every fill of one order with the same millisecond, and `tid` is a random id,
+    not a sequence, so sorting by (time, tid) scrambles them — which breaks every position rebuilt
+    from `startPosition`. Within one coin and one millisecond the true order is recoverable from the
+    exchange's own numbers: each fill starts where the previous one ended. Where the chain can't be
+    followed (history the API didn't return) the next fill is the one nothing else leads into.
+    """
+    groups: dict[tuple[str, str, int], list[Fill]] = {}
+    for f in fills:
+        groups.setdefault((f.wallet, f.coin, f.time_ms), []).append(f)
+    end: dict[tuple[str, str], float] = {}
+    ranked: list[tuple[int, str, str, int, Fill]] = []
+    for key in sorted(groups):                 # per coin, ascending time
+        wallet, coin, t = key
+        pool = sorted(groups[key], key=lambda f: f.tid)
+        pos = end.get((wallet, coin))
+        for i in range(len(pool)):
+            nxt = next((f for f in pool if _chains_from(f, pos)), None) if pos is not None else None
+            if nxt is None:                    # start of the account, or a gap in the history
+                nxt = _chain_head(pool)
+            pool.remove(nxt)
+            ranked.append((t, wallet, coin, i, nxt))
+            pos = nxt.signed_start + nxt.signed_delta
+        end[(wallet, coin)] = pos
+    ranked.sort(key=lambda r: r[:4])
+    return [r[4] for r in ranked]
+
+
+def coins_starting_mid_position(fills: Iterable[Fill]) -> list[str]:
+    """Perp coins whose earliest fill we hold already had a position open: older fills exist that
+    the API did not return."""
+    first: dict[str, Fill] = {}
+    for f in order_fills(fills):
+        if f.is_perp:
+            first.setdefault(f.coin, f)
+    return sorted(c for c, f in first.items() if abs(f.signed_start) > 0)
+
+
 @dataclass
 class Order:
     wallet: str
@@ -81,7 +136,7 @@ def build_orders(fills: Iterable[Fill], perp_only: bool = True) -> list[Order]:
         if perp_only and not f.is_perp:
             continue
         groups.setdefault((f.wallet, f.oid, f.coin), []).append(f)
-    orders = [Order(w, oid, coin, sorted(fs, key=lambda x: (x.time_ms, x.tid)))
+    orders = [Order(w, oid, coin, order_fills(fs))
               for (w, oid, coin), fs in groups.items()]
     return sorted(orders, key=lambda o: (o.first_ms, o.oid))
 
@@ -124,7 +179,7 @@ def build_round_trips(fills: Iterable[Fill], perp_only: bool = True) -> list[Rou
 
     out: list[RoundTrip] = []
     for (wallet, coin), fs in by_coin.items():
-        fs.sort(key=lambda x: (x.time_ms, x.tid))
+        fs = order_fills(fs)
         cur: RoundTrip | None = None
         for f in fs:
             start = f.signed_start
@@ -177,7 +232,7 @@ def positions_at(fills: Iterable[Fill], t_ms: int, perp_only: bool = True) -> di
     """Position per coin after all fills strictly before t_ms, with average entry price.
     Entry is tracked from flat; adds re-average, reductions keep it, flips restart at the fill price."""
     state: dict[str, OpenPosition] = {}
-    for f in sorted(fills, key=lambda x: (x.time_ms, x.tid)):
+    for f in order_fills(fills):
         if f.time_ms >= t_ms:
             break
         if perp_only and not f.is_perp:

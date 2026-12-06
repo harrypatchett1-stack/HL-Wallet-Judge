@@ -14,22 +14,38 @@ Read README.md first for the approved definitions. This file is the working stat
   < $10 = not copyable, never rounded up.
 - Do not touch ~/Documents/apex 2.0 (Apex bot). Read-only at most.
 
-## Live findings (runs 1–2)
+## Live findings (runs 1–3)
 - Hyperliquid `portfolio` perpAllTime is WEEKLY (168h gaps). perpMonth ≈ daily, perpWeek/perpDay ≈ 2h.
   So Impact % is calculable for only 1–2 historical months per wallet.
 - Fill history is capped (not at 10k: got 14k–49k), so 4 of 5 wallets start months after their accounts.
-- Rebuilt positions disagree with live positions on every wallet (e.g. 44/44). Suspected cause:
-  startPosition unsigned for shorts. Fix pushed: `Fill.signed_start`. NOT YET CONFIRMED.
+- Position mismatch SOLVED (run 3, 2026-12-06). The unsigned-short theory was wrong: `startPosition`
+  is correctly signed (26,313 short-dir fills, all negative; zero unsigned). `Fill.signed_start` is a
+  no-op on live data, kept as a guard. Real cause: every fill of one order carries the SAME millisecond
+  and `tid` is a random id, not a sequence, so sorting by (time, tid) scrambled them and broke the
+  startPosition->end chain. `trades.order_fills` now orders same-ms fills by chaining position.
+  Result: live vs derived positions match exactly on 4 of 5 wallets (0 mismatched); chain breaks
+  12,947 -> 0 on the Apex wallet. Round-trip counts roughly halve (521 -> 252) because the old order
+  invented phantom "unobserved" trades; closed-trade counts and realised P&L are unchanged, so
+  Impact % was never affected — trade counts, open positions, month-end unrealised P&L and the
+  truncation flag were.
+- 0xfe7ce058 still shows 102/129 mismatched: not a bug. Its fill history only reaches back 2 days
+  (30,838 fills, 2026-12-04 ->) and 102 of its live coins have no fills at all in the API's response.
+- 8 chain breaks remain on 0x73ca19b1 (xyz:MRVL, VVV, xyz:XYZ100, BTC): genuine holes in Hyperliquid's
+  returned history — re-queried those windows and we hold every fill the API gives. End positions still
+  match live exactly, so this is cosmetic.
+- Truncation is now re-judged from the whole local store each ingest, so a stale flag self-heals.
 
 ## Open items, in order
-1. Run the diagnostic and confirm the position fix:
-   `python3 -m wallet_judge.cli ingest <the 5 wallets>` then `python3 -m wallet_judge.cli diagnose`.
-   Look at "startPosition sign check", "chain breaks", and "live vs derived mismatched".
-   If still mismatched, inspect raw fills for one coin and fix positions_at/build_round_trips.
-2. Harry's pending decision on equity coverage: (a) daily scheduled ingest from now (recommended: perpWeek
+1. DONE (2026-12-06) — see the fill-ordering finding above. Changes are in the working tree,
+   UNCOMMITTED, on main: trades.py (order_fills, coins_starting_mid_position), store.py, ingest.py,
+   diagnose.py, providers/hyperliquid.py, tests/test_core.py (3 new tests; 47 pass).
+2. README still says months before the earliest retrievable fill are `no_data` because of a "10k-fill
+   cap". That rule was dropped in commit 7e7bb4e; the line needs rewording to the
+   complete/possibly_truncated/truncated wording. Not changed without Harry's say-so.
+3. Harry's pending decision on equity coverage: (a) daily scheduled ingest from now (recommended: perpWeek
    2h points make month starts exact going forward; set up a launchd job running `ingest` daily),
    (b) also bridge past months from the nearest weekly point, labelled approximate, or (c) dollars only.
-3. Unclassified ledger types seen live: self-`send`, vaultDeposit/Withdraw/Distribution/Create/
+4. Unclassified ledger types seen live: self-`send`, vaultDeposit/Withdraw/Distribution/Create/
    LeaderCommission, borrowLend, rewardsClaim, activateDexAbstraction. Each blocks Impact % for its month.
    Classify only with Harry's approval.
 
