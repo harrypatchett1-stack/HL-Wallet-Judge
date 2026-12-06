@@ -15,11 +15,10 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from .copying.sizing import MyEquitySnapshots, SizingConfig
+from .copying.sizing import SizingConfig
 from .ingest import ingest_candles, ingest_wallet
-from .scoring.velocity import VelocityIndex
 from .providers.hyperliquid import HyperliquidProvider
-from .report import wallet_report
+from .report import compute_reports
 from .store import Store
 
 
@@ -119,6 +118,16 @@ def main(argv=None):
                 failed += 1
                 print(f"INGEST FAILED for {w}:", file=sys.stderr)
                 traceback.print_exc()
+        # Precompute every wallet's report for the browser (wallet_judge.web serves the cache; a report
+        # costs ~12s, far too slow per request). Failure here must not fail the ingest.
+        try:
+            from .ingest import progress
+            progress("report cache: computing")
+            for r in compute_reports(store, provider, cfg, a.mode, now_ms=now_ms):
+                store.put_report_cache(r["wallet"], r, now_ms)
+            progress(f"report cache: {len(store.wallets())} wallet(s) stored")
+        except Exception as e:  # noqa: BLE001
+            print(f"report cache FAILED: {e}", file=sys.stderr)
         return 1 if failed else 0
 
     if a.cmd == "diagnose":
@@ -141,14 +150,10 @@ def main(argv=None):
             print(datetime.fromtimestamp(e.time_ms / 1000, tz=timezone.utc).isoformat(), f"{e.account_value:,.2f}")
         return 0
 
-    my_eq = MyEquitySnapshots(store.my_equity(), a.mode)
-    if not my_eq.snaps:
+    if not store.my_equity():
         print("No equity snapshots: copyability skipped. Add one with: equity add <usd>", file=sys.stderr)
-    assets = provider.assets() if my_eq.snaps else {}
-    wallets = [a.wallet.lower()] if a.cmd == "wallet" else store.wallets()
-    c4h = store.candles("4h")
-    vindex = VelocityIndex(c4h) if c4h else None
-    reports = [wallet_report(store, w, my_eq, assets, cfg, now_ms, velocity_index=vindex) for w in wallets]
+    wallets = [a.wallet.lower()] if a.cmd == "wallet" else None
+    reports = compute_reports(store, provider, cfg, a.mode, wallets=wallets, now_ms=now_ms)
 
     if a.json:
         json.dump(reports if a.cmd == "compare" else reports[0], sys.stdout, indent=2, default=str)

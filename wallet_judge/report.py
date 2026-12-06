@@ -68,3 +68,19 @@ def wallet_report(store: Store, wallet: str, my_equity: MyEquitySnapshots,
                                                       if c in {f.coin for f in fills}}).to_dict(),
         "copyability": copy,
     }
+
+
+def compute_reports(store: Store, provider, cfg: SizingConfig, mode: str = "historical",
+                    wallets: list[str] | None = None, now_ms: int | None = None,
+                    equity_cfg: EquityConfig = EquityConfig()) -> list[dict]:
+    """Every wallet's report, sharing the expensive setup once: live asset metadata (network), the 4h
+    candle load and the velocity index. Measured 2026-12-06: ~17s shared + ~12s per wallet, so callers
+    that serve a browser cache the result (store.put_report_cache) rather than call this per request."""
+    import time as _time
+    now_ms = now_ms or int(_time.time() * 1000)
+    my_eq = MyEquitySnapshots(store.my_equity(), mode)
+    assets = provider.assets() if my_eq.snaps else {}
+    c4h = store.candles("4h")
+    vindex = VelocityIndex(c4h) if c4h else None
+    return [wallet_report(store, w, my_eq, assets, cfg, now_ms, equity_cfg=equity_cfg, velocity_index=vindex)
+            for w in (wallets or store.wallets())]

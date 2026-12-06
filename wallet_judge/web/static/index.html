@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wallet Finder</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header>
+  <h1>Wallet Finder <span class="muted">M1 · evaluate → select → assign</span></h1>
+  <div id="guards" class="guards"></div>
+</header>
+
+<main>
+  <section id="instances-panel">
+    <div class="row between">
+      <h2>Apex instances</h2>
+      <div>
+        <button id="refresh-all" class="secondary">Refresh instances</button>
+      </div>
+    </div>
+    <p class="muted small">Each instance is an independent trader: its own roster, capital and settings. Figures are read from that instance and never merged.</p>
+    <table id="instances"><thead><tr>
+      <th>Instance</th><th>Paper</th><th>Equity $</th><th>Realised $</th><th>Committed $</th><th>Open</th>
+      <th>Follows</th><th>Managed mode</th><th>Discrepancies</th><th>Refreshed</th>
+    </tr></thead><tbody></tbody></table>
+    <details class="add">
+      <summary>Add an instance</summary>
+      <form id="add-instance" class="grid">
+        <label>id <input name="id" placeholder="apex1" required pattern="[a-z0-9][a-z0-9_-]{0,31}"></label>
+        <label>label <input name="label" placeholder="Apex 1 (paper)"></label>
+        <label>base URL <input name="base_url" placeholder="http://127.0.0.1:8053" required></label>
+        <label>token env var <input name="token_env" placeholder="WF_APPLY_TOKEN_APEX1 (optional)"></label>
+        <label>expected port <input name="port" placeholder="8053 (optional)"></label>
+        <button type="submit">Add</button>
+      </form>
+    </details>
+  </section>
+
+  <section id="wallets-panel">
+    <h2>Evaluated wallets <span class="muted small">from the daily ingest's report cache</span></h2>
+    <table id="wallets"><thead><tr>
+      <th></th><th>Wallet</th><th>Months</th><th>w/ Impact %</th><th>Net P&amp;L $</th><th>Repeatability</th>
+      <th>Early edge</th><th>Velocity</th><th>Copyable</th><th>History</th><th>Flags</th><th>Assigned to</th>
+    </tr></thead><tbody></tbody></table>
+    <div class="row assign">
+      <span id="selected-count" class="muted">0 selected</span>
+      <select id="assign-instance"><option value="">assign to instance…</option></select>
+      <button id="record-intents">Record intent</button>
+    </div>
+  </section>
+
+  <section id="assignments-panel">
+    <h2>Assignments <span class="muted small">intent vs. what the instance actually follows</span></h2>
+    <table id="assignments"><thead><tr>
+      <th>Wallet</th><th>Instance</th><th>State</th><th>Discrepancies</th><th>Actions</th>
+    </tr></thead><tbody></tbody></table>
+    <div id="push-result" class="result" hidden></div>
+  </section>
+
+  <section id="events-panel">
+    <h2>Audit trail</h2>
+    <table id="events"><thead><tr><th>Time</th><th>Wallet</th><th>Instance</th><th>Action</th><th>Dry run</th><th>Confirmed</th><th>Outcome</th><th>Detail</th></tr></thead><tbody></tbody></table>
+  </section>
+</main>
+
+<div id="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

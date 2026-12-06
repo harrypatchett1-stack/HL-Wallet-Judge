@@ -127,3 +127,42 @@ class Candle:
     l: float
     c: float
     v: float
+
+
+# ---- Apex instances and wallet assignments (M1) ----------------------------------------------
+
+@dataclass(frozen=True)
+class ApexInstance:
+    """One Apex Trader, treated as an independent trader with its own roster, capital and settings.
+    The token is never stored: `token_env` names the environment variable that holds it."""
+    id: str
+    label: str
+    base_url: str
+    token_env: Optional[str] = None
+    enabled: bool = True
+    added_ms: int = 0
+    expected_identity: Optional[dict] = None   # {root, port, title} the instance should report
+
+
+@dataclass(frozen=True)
+class Assignment:
+    """Wallet Finder's INTENT that `instance_id` follows `wallet`. An intent is a record, never a
+    transfer and never a guarantee: Apex may refuse the add, or later prune the wallet itself."""
+    wallet: str
+    instance_id: str
+    state: str          # intended | pushed | removed
+    intent_ms: int
+    actor: str
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class AssignmentEvent:
+    time_ms: int
+    wallet: str
+    instance_id: str
+    action: str         # intend | push | remove | reconcile
+    dry_run: bool
+    confirmed: bool
+    outcome: str        # recorded | dry_run | ok | refused | error | blocked
+    detail: str = ""

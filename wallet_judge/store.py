@@ -6,7 +6,8 @@ import sqlite3
 from dataclasses import asdict
 from typing import Optional
 
-from .models import Candle, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
+from .models import (ApexInstance, Assignment, AssignmentEvent, Candle, Coverage, EquityPoint, Fill,
+                     FundingEvent, LedgerEvent)
 from .trades import order_fills
 
 SCHEMA = """
@@ -26,6 +27,17 @@ CREATE TABLE IF NOT EXISTS candles (coin TEXT, interval TEXT, open_ms INTEGER, c
 CREATE TABLE IF NOT EXISTS live_positions (wallet TEXT, coin TEXT, szi REAL, time_ms INTEGER,
     PRIMARY KEY (wallet, coin));
 CREATE TABLE IF NOT EXISTS wallets (wallet TEXT PRIMARY KEY, label TEXT, added_ms INTEGER);
+-- M1: Apex instances as independent traders, Wallet Finder's assignment intents, and an audit trail.
+-- All additive; nothing above is altered.
+CREATE TABLE IF NOT EXISTS apex_instances (id TEXT PRIMARY KEY, label TEXT, base_url TEXT, token_env TEXT,
+    enabled INTEGER, added_ms INTEGER, expected_identity TEXT);
+CREATE TABLE IF NOT EXISTS wallet_assignments (wallet TEXT, instance_id TEXT, state TEXT, intent_ms INTEGER,
+    actor TEXT, reason TEXT, PRIMARY KEY (wallet, instance_id));
+CREATE TABLE IF NOT EXISTS assignment_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, time_ms INTEGER, wallet TEXT,
+    instance_id TEXT, action TEXT, dry_run INTEGER, confirmed INTEGER, outcome TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS instance_snapshots (instance_id TEXT, kind TEXT, time_ms INTEGER, data TEXT,
+    PRIMARY KEY (instance_id, kind));
+CREATE TABLE IF NOT EXISTS report_cache (wallet TEXT PRIMARY KEY, computed_ms INTEGER, data TEXT);
 """
 
 
@@ -154,3 +166,77 @@ class Store:
 
     def live_positions(self, wallet: str) -> dict:
         return {c: v for c, v in self.db.execute("SELECT coin, szi FROM live_positions WHERE wallet=?", (wallet,))}
+
+    # ---- M1: Apex instances, assignments, snapshots, report cache -----------------------------------
+    def put_instance(self, inst: ApexInstance):
+        self.db.execute("INSERT OR REPLACE INTO apex_instances VALUES (?,?,?,?,?,?,?)",
+                        (inst.id, inst.label, inst.base_url, inst.token_env, int(inst.enabled), inst.added_ms,
+                         json.dumps(inst.expected_identity) if inst.expected_identity is not None else None))
+        self.db.commit()
+
+    def instances(self) -> list[ApexInstance]:
+        return [self._inst(r) for r in self.db.execute(
+            "SELECT id, label, base_url, token_env, enabled, added_ms, expected_identity FROM apex_instances "
+            "ORDER BY added_ms, id")]
+
+    def instance(self, instance_id: str) -> Optional[ApexInstance]:
+        r = self.db.execute("SELECT id, label, base_url, token_env, enabled, added_ms, expected_identity "
+                            "FROM apex_instances WHERE id=?", (instance_id,)).fetchone()
+        return self._inst(r) if r else None
+
+    @staticmethod
+    def _inst(r) -> ApexInstance:
+        return ApexInstance(r[0], r[1], r[2], r[3], bool(r[4]), r[5], json.loads(r[6]) if r[6] else None)
+
+    def put_assignment(self, a: Assignment):
+        self.db.execute("INSERT OR REPLACE INTO wallet_assignments VALUES (?,?,?,?,?,?)",
+                        (a.wallet, a.instance_id, a.state, a.intent_ms, a.actor, a.reason))
+        self.db.commit()
+
+    def assignments(self, instance_id: Optional[str] = None, wallet: Optional[str] = None) -> list[Assignment]:
+        q, args = "SELECT wallet, instance_id, state, intent_ms, actor, reason FROM wallet_assignments", []
+        where = []
+        if instance_id is not None:
+            where.append("instance_id=?"); args.append(instance_id)
+        if wallet is not None:
+            where.append("wallet=?"); args.append(wallet)
+        if where:
+            q += " WHERE " + " AND ".join(where)
+        return [Assignment(*r) for r in self.db.execute(q + " ORDER BY intent_ms, wallet", args)]
+
+    def add_assignment_event(self, e: AssignmentEvent):
+        self.db.execute("INSERT INTO assignment_events (time_ms, wallet, instance_id, action, dry_run, confirmed, "
+                        "outcome, detail) VALUES (?,?,?,?,?,?,?,?)",
+                        (e.time_ms, e.wallet, e.instance_id, e.action, int(e.dry_run), int(e.confirmed), e.outcome,
+                         e.detail))
+        self.db.commit()
+
+    def assignment_events(self, limit: int = 200, instance_id: Optional[str] = None) -> list[AssignmentEvent]:
+        q = ("SELECT time_ms, wallet, instance_id, action, dry_run, confirmed, outcome, detail FROM assignment_events"
+             + (" WHERE instance_id=?" if instance_id else "") + " ORDER BY seq DESC LIMIT ?")
+        args = ([instance_id] if instance_id else []) + [limit]
+        return [AssignmentEvent(r[0], r[1], r[2], r[3], bool(r[4]), bool(r[5]), r[6], r[7])
+                for r in self.db.execute(q, args)]
+
+    def put_instance_snapshot(self, instance_id: str, kind: str, data: dict, t: int):
+        self.db.execute("INSERT OR REPLACE INTO instance_snapshots VALUES (?,?,?,?)",
+                        (instance_id, kind, t, json.dumps(data, default=str)))
+        self.db.commit()
+
+    def instance_snapshot(self, instance_id: str, kind: str) -> Optional[tuple[int, dict]]:
+        r = self.db.execute("SELECT time_ms, data FROM instance_snapshots WHERE instance_id=? AND kind=?",
+                            (instance_id, kind)).fetchone()
+        return (r[0], json.loads(r[1])) if r else None
+
+    def put_report_cache(self, wallet: str, report: dict, t: int):
+        self.db.execute("INSERT OR REPLACE INTO report_cache VALUES (?,?,?)",
+                        (wallet, t, json.dumps(report, default=str)))
+        self.db.commit()
+
+    def report_cache(self, wallet: str) -> Optional[tuple[int, dict]]:
+        r = self.db.execute("SELECT computed_ms, data FROM report_cache WHERE wallet=?", (wallet,)).fetchone()
+        return (r[0], json.loads(r[1])) if r else None
+
+    def report_cache_all(self) -> dict[str, tuple[int, dict]]:
+        return {w: (t, json.loads(d)) for w, t, d in
+                self.db.execute("SELECT wallet, computed_ms, data FROM report_cache")}

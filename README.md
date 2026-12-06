@@ -82,6 +82,28 @@ Live calls need a machine that can reach `api.hyperliquid.xyz` (your Mac).
   net ≤ 0) → `positive_delayed_entry_edge`. Run-up and delay cost are context only. Hyperliquid keeps ~17 days
   of 5m candles; `ingest` stores them each run so the window grows.
 
+## Web app (M1: evaluate → select → assign)
+
+A browser UI for reviewing evaluated wallets, selecting them, and assigning them to a named Apex Trader
+instance. Each instance is an independent trader with its own roster, capital and settings; Wallet
+Finder records your *intent* and pushes it through Apex's own `POST /api/roster-follow`, which governs
+only new copies. Nothing moves money. See `docs/MANAGED_MODE.md` and `docs/ISOLATION_TEST.md`.
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # once; web app only
+scripts/run_server.sh                                                # http://127.0.0.1:8060
+```
+
+Settings are environment variables (`WJ_DB`, `WJ_HOST`, `WJ_PORT`), so the same code deploys to a server.
+Two guards default to refuse: `WJ_ALLOW_LIVE_WRITES=1` permits writes to an instance reporting
+`paper_trade=false`; `WJ_ALLOW_MULTI_INSTANCE=1` permits one wallet on several instances (only once the
+isolation test has passed). Every push is a dry run unless confirmed, and a confirmed push first passes
+the read-only managed-mode check. Apex tokens are read from the environment variable an instance names
+(`token_env`); they are never stored.
+
+The CLI, `ingest` and the launchd job stay standard-library only and never import the web stack. The
+daily ingest now also writes each wallet's report to `report_cache`, which is what the UI shows.
+
 ## Tests
 
 ```sh
