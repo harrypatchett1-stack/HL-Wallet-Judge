@@ -73,6 +73,7 @@ def _extra_weight(body: dict, n_items: int) -> float:
 
 
 SPOT_ONLY_LEDGER = {"spotTransfer", "spotGenesis", "cStakingTransfer"}
+SPOT_DEX = "spot"        # `sourceDex`/`destinationDex` value for the spot account ("" = main perp dex)
 NOT_A_FLOW = {"liquidation"}
 
 
@@ -83,10 +84,17 @@ def classify_perp_flow(wallet: str, d: dict) -> Optional[float]:
     if t in SPOT_ONLY_LEDGER or t in NOT_A_FLOW:
         return 0.0
     if t == "send":
-        # Generalised transfer. Only USDC between different addresses is classified; a self-send moves
-        # funds between this wallet's own dexes/accounts and can't be attributed without more data.
+        # Generalised transfer. `sourceDex`/`destinationDex` say which ledger each leg sits on:
+        # "" = the main perp dex, "spot" = the spot account, anything else = a HIP-3 perp dex.
+        # The measured equity (`portfolio`) is the sum of ALL perp dexes, so a leg on the spot side
+        # moves nothing there - the same reason `spotTransfer` is 0.0. Perp margin is USDC-only, so a
+        # non-USDC send that claims to touch a perp dex is not understood and stays unclassified.
         dest, src = str(d.get("destination", "")).lower(), str(d.get("user", "")).lower()
+        if str(d.get("sourceDex", "")) == SPOT_DEX and str(d.get("destinationDex", "")) == SPOT_DEX:
+            return 0.0
         val = d.get("usdcValue", d.get("amount"))
+        # A self-send moves funds between this wallet's own dexes/accounts. Which of those legs sit on
+        # a perp dex decides the sign, so it needs a rule Harry has approved: left unclassified.
         if val is None or dest == src or d.get("token", "USDC") != "USDC":
             return None
         if dest == w:
@@ -231,9 +239,24 @@ class HyperliquidProvider(DataProvider):
         return out, cov
 
     def current_equity(self, wallet):
+        """Perp account value summed over every perp dex, to match the `portfolio` series.
+
+        `clearinghouseState` without a `dex` returns the MAIN dex only. The `portfolio` history is the
+        sum across all perp dexes, so a main-dex-only snapshot pooled with it understates equity by
+        whatever sits on HIP-3 dexes (observed live: 9.9M main vs 27.9M all-dex). Both feed V_start,
+        so they have to be the same quantity.
+        """
         st = self.post({"type": "clearinghouseState", "user": wallet})
-        perp = _f(st["marginSummary"]["accountValue"])
-        return EquityPoint(wallet, int(st.get("time", time.time() * 1000)), perp, "snapshot")
+        total = _f(st["marginSummary"]["accountValue"])
+        for dex in self.perp_dexes():
+            if not dex:
+                continue
+            try:
+                other = self.post({"type": "clearinghouseState", "user": wallet, "dex": dex}) or {}
+            except Exception:  # noqa: BLE001 - one dex failing must not silently shrink the total
+                raise
+            total += _f(other.get("marginSummary", {}).get("accountValue"))
+        return EquityPoint(wallet, int(st.get("time", time.time() * 1000)), total, "snapshot")
 
     def perp_dexes(self) -> list[str]:
         """'' = the main perp dex; others are HIP-3 builder-deployed dexes (coins like 'xyz:SILVER')."""

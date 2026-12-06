@@ -333,3 +333,58 @@ class ExecutionOrder(unittest.TestCase):
         t = ms("2026-01-02")
         fs = [raw(t, "A", 1, 4, tid=40), raw(t, "A", 1, 9, tid=20)]    # a gap: neither follows the other
         self.assertEqual([f.tid for f in order_fills(fs)], [20, 40])
+
+
+class SendDexScope(unittest.TestCase):
+    """`send` legs carry sourceDex/destinationDex: "" = main perp dex, "spot" = spot account,
+    anything else = a HIP-3 perp dex. Only a leg on a perp dex moves perp equity."""
+
+    OTHER = "0xdef"
+
+    def send(self, src, dst, src_dex, dst_dex, token="USDC", value="1000.0"):
+        return {"type": "send", "user": src, "destination": dst, "sourceDex": src_dex,
+                "destinationDex": dst_dex, "token": token, "amount": value, "usdcValue": value}
+
+    def test_spot_to_spot_is_not_a_perp_flow(self):
+        out = self.send(W, self.OTHER, "spot", "spot")
+        self.assertEqual(classify_perp_flow(W, out), 0.0)
+        inn = self.send(self.OTHER, W, "spot", "spot")
+        self.assertEqual(classify_perp_flow(W, inn), 0.0)
+
+    def test_spot_to_spot_non_usdc_is_not_a_perp_flow(self):
+        # Perp margin is USDC-only, so a token transfer between spot ledgers cannot touch it.
+        self.assertEqual(classify_perp_flow(W, self.send(W, self.OTHER, "spot", "spot", token="UETH")), 0.0)
+
+    def test_leg_on_a_perp_dex_still_counts(self):
+        self.assertEqual(classify_perp_flow(W, self.send(self.OTHER, W, "spot", "")), 1000.0)
+        self.assertEqual(classify_perp_flow(W, self.send(W, self.OTHER, "", "spot")), -1000.0)
+        self.assertEqual(classify_perp_flow(W, self.send(W, self.OTHER, "", "")), -1000.0)
+
+    def test_self_send_between_own_accounts_stays_unclassified(self):
+        # Needs an approved rule for which legs are perp-side; must not be guessed.
+        self.assertIsNone(classify_perp_flow(W, self.send(W, W, "", "spot")))
+        self.assertIsNone(classify_perp_flow(W, self.send(W, W, "", "xyz")))
+
+    def test_non_usdc_touching_a_perp_dex_stays_unclassified(self):
+        self.assertIsNone(classify_perp_flow(W, self.send(self.OTHER, W, "spot", "", token="UETH")))
+
+
+class CurrentEquityDexScope(unittest.TestCase):
+    """A snapshot must be the same quantity as the `portfolio` series: all perp dexes, not just main."""
+
+    def test_snapshot_sums_every_perp_dex(self):
+        calls = []
+
+        def transport(body):
+            calls.append(body)
+            if body["type"] == "perpDexs":
+                return [{"name": "xyz"}, {"name": "flx"}]
+            dex = body.get("dex")
+            value = {None: "1000.0", "xyz": "4000.0", "flx": "0.0"}[dex]
+            return {"marginSummary": {"accountValue": value}, "time": 1_700_000_000_000}
+
+        p = HyperliquidProvider(transport=transport, limiter=WeightLimiter(sleep=lambda s: None))
+        pt = p.current_equity(W)
+        self.assertEqual(pt.account_value, 5000.0)
+        self.assertEqual(pt.series, "snapshot")
+        self.assertIn({"type": "clearinghouseState", "user": W, "dex": "xyz"}, calls)
