@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Iterable, Optional, Sequence
 
-from ..models import Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
+from ..models import is_all_dex, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
 from ..trades import build_round_trips, positions_at
 
 HOUR_MS = 3_600_000
@@ -84,7 +84,7 @@ def modified_dietz_denominator(points: Sequence[EquityPoint], ledger: Sequence[L
         return MonthEquity(denom, status, reason, v, vms, net, gross, len(flows))
 
     # V_start: observed point nearest the month start, within the allowed gap.
-    near = [p for p in points if abs(p.time_ms - lo) <= cfg.start_max_gap_ms]
+    near = [p for p in points if abs(p.time_ms - lo) <= cfg.start_max_gap_ms and is_all_dex(p)]
     if not near:
         return result(None, "unavailable",
                       f"no perp account-value point within {cfg.start_max_gap_ms / HOUR_MS:.0f}h of month start")

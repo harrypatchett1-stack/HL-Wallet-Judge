@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 
 from wallet_judge.copying.sizing import (MyEquitySnapshots, SizingConfig, SourceEquityLookup,
                                          evaluate_copyability, summarize)
-from wallet_judge.models import AssetMeta, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
+from wallet_judge.models import (ALL_DEX, AssetMeta, Coverage, EquityPoint, Fill, FundingEvent,
+                                 LedgerEvent, is_all_dex)
 from wallet_judge.providers.hyperliquid import HyperliquidProvider, WeightLimiter, classify_perp_flow
 from wallet_judge.scoring.impact import EquityConfig, impact_pct, modified_dietz_denominator, monthly_buckets
 from wallet_judge.trades import build_orders, build_round_trips
@@ -82,8 +83,10 @@ class ImpactFormula(unittest.TestCase):
         self.assertIsNone(classify_perp_flow(W, {"type": "vaultDeposit", "vault": "0x1", "usdc": "5"}))
         self.assertEqual(classify_perp_flow(W, {"type": "send", "user": W, "destination": "0xother",
                                                 "token": "USDC", "amount": "7", "usdcValue": "7"}), -7)
-        self.assertIsNone(classify_perp_flow(W, {"type": "send", "user": W, "destination": W,
-                                                 "token": "USDC", "amount": "7", "usdcValue": "7"}))
+        # self-send, perp -> spot: leaves the measured account (see SelfSendBoundaryRule)
+        self.assertEqual(classify_perp_flow(W, {"type": "send", "user": W, "destination": W,
+                                                "sourceDex": "", "destinationDex": "spot",
+                                                "token": "USDC", "amount": "7", "usdcValue": "7"}), -7)
 
 
 class RoundTrips(unittest.TestCase):
@@ -178,7 +181,7 @@ class CopySizing(unittest.TestCase):
 
     def test_same_pct(self):
         fs = [fill("2026-01-02T12:00", "B", 1, 500, 0)]
-        ev = self.run_eval(fs, [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "day")])[0]
+        ev = self.run_eval(fs, [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "perpDay")])[0]
         self.assertAlmostEqual(ev.pct_of_equity, 0.05)
         self.assertAlmostEqual(ev.copy_notional, 50)
         self.assertTrue(ev.copyable)
@@ -187,31 +190,31 @@ class CopySizing(unittest.TestCase):
 
     def test_below_minimum_not_rounded(self):
         fs = [fill("2026-01-02T12:00", "B", 1, 50, 0)]
-        ev = self.run_eval(fs, [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "day")])[0]
+        ev = self.run_eval(fs, [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "perpDay")])[0]
         self.assertAlmostEqual(ev.copy_notional, 5)
         self.assertFalse(ev.copyable)
         self.assertIn("below $10", ev.reason)
 
     def test_stale_and_unavailable(self):
         fs = [fill("2026-01-02T12:00", "B", 1, 500, 0)]
-        pts = [EquityPoint(W, ms("2026-01-02T02:00"), 10_000, "week")]
+        pts = [EquityPoint(W, ms("2026-01-02T02:00"), 10_000, "perpWeek")]
         ev = self.run_eval(fs, pts)[0]
         self.assertEqual(ev.source_equity_reliability, "stale")
         self.assertTrue(ev.copyable)
-        ev = self.run_eval(fs, [EquityPoint(W, ms("2025-12-30"), 10_000, "month")])[0]
+        ev = self.run_eval(fs, [EquityPoint(W, ms("2025-12-30"), 10_000, "perpMonth")])[0]
         self.assertEqual(ev.source_equity_reliability, "unavailable")
         self.assertIsNone(ev.copy_notional)
         self.assertFalse(ev.copyable)
 
     def test_ledger_between_point_and_trade_is_stale(self):
         fs = [fill("2026-01-02T12:00", "B", 1, 500, 0)]
-        pts = [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "day")]
+        pts = [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "perpDay")]
         ev = self.run_eval(fs, pts, [LedgerEvent(W, ms("2026-01-02T11:45"), "deposit", 5000)])[0]
         self.assertEqual(ev.source_equity_reliability, "stale")
 
     def test_my_equity_snapshot_modes(self):
         fs = [fill("2026-01-02T12:00", "B", 1, 500, 0)]
-        pts = [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "day")]
+        pts = [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "perpDay")]
         mine = [EquityPoint("me", ms("2026-02-01"), 1000, "manual")]
         ev = self.run_eval(fs, pts, mine=mine)[0]
         self.assertFalse(ev.copyable)
@@ -223,7 +226,7 @@ class CopySizing(unittest.TestCase):
     def test_delisted_and_closes_skipped(self):
         fs = [fill("2026-01-02T12:00", "B", 1, 500, 0, coin="OLD"),
               fill("2026-01-03T12:00", "A", 1, 500, 1, coin="OLD", pnl=1)]
-        evs = self.run_eval(fs, [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "day")])
+        evs = self.run_eval(fs, [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "perpDay")])
         self.assertEqual(len(evs), 1)
         self.assertEqual(evs[0].reason, "asset delisted")
         self.assertEqual(summarize(evs)["not_copyable_by_reason"], {"asset delisted": 1})
@@ -360,10 +363,6 @@ class SendDexScope(unittest.TestCase):
         self.assertEqual(classify_perp_flow(W, self.send(W, self.OTHER, "", "spot")), -1000.0)
         self.assertEqual(classify_perp_flow(W, self.send(W, self.OTHER, "", "")), -1000.0)
 
-    def test_self_send_between_own_accounts_stays_unclassified(self):
-        # Needs an approved rule for which legs are perp-side; must not be guessed.
-        self.assertIsNone(classify_perp_flow(W, self.send(W, W, "", "spot")))
-        self.assertIsNone(classify_perp_flow(W, self.send(W, W, "", "xyz")))
 
     def test_non_usdc_touching_a_perp_dex_stays_unclassified(self):
         self.assertIsNone(classify_perp_flow(W, self.send(self.OTHER, W, "spot", "", token="UETH")))
@@ -388,3 +387,156 @@ class CurrentEquityDexScope(unittest.TestCase):
         self.assertEqual(pt.account_value, 5000.0)
         self.assertEqual(pt.series, "snapshot")
         self.assertIn({"type": "clearinghouseState", "user": W, "dex": "xyz"}, calls)
+
+
+class SelfSendBoundaryRule(unittest.TestCase):
+    """Harry's approved rule (2026-12-06): the measured account is EVERY perp dex, so a self-send is a
+    flow only when it crosses the spot boundary. perp->spot = out, spot->perp = in, perp->perp = 0."""
+
+    def send(self, src_dex, dst_dex, value="1000.0", who=W, to=W):
+        return {"type": "send", "user": who, "destination": to, "sourceDex": src_dex,
+                "destinationDex": dst_dex, "token": "USDC", "amount": value, "usdcValue": value}
+
+    def test_all_six_transfer_directions(self):
+        cases = [("", "spot", -1000.0),       # main perp -> spot: leaves
+                 ("spot", "", +1000.0),       # spot -> main perp: enters
+                 ("", "xyz", 0.0),            # main perp -> HIP-3 dex: internal
+                 ("xyz", "", 0.0),            # HIP-3 dex -> main perp: internal
+                 ("spot", "xyz", +1000.0),    # spot -> HIP-3 dex: enters (xyz is perp-side)
+                 ("xyz", "spot", -1000.0)]    # HIP-3 dex -> spot: leaves
+        for src_dex, dst_dex, expected in cases:
+            with self.subTest(source=src_dex or "(perp)", dest=dst_dex or "(perp)"):
+                self.assertEqual(classify_perp_flow(W, self.send(src_dex, dst_dex)), expected)
+
+    def test_spot_to_spot_self_send_is_still_zero(self):
+        self.assertEqual(classify_perp_flow(W, self.send("spot", "spot")), 0.0)
+
+    def test_non_usdc_self_send_stays_unclassified(self):
+        d = self.send("", "xyz")
+        d["token"] = "UETH"
+        self.assertIsNone(classify_perp_flow(W, d))
+
+    # --- the two accountClassTransfer coincidences, from live data -----------------------------
+    # Resolved as DISTINCT movements, not one movement double-reported: only 2 of 329 ACTs have any
+    # nearby self-send (0.6%, stable from +/-60s to +/-1h), and in both pairs the directions are
+    # opposite - which a single movement cannot be. So both events count toward gross.
+
+    def test_coincident_pair_1_october_2025_does_not_double_count(self):
+        """ACT +2,000 spot->perp, then a self-send moving the same 2,000 main perp -> xyz."""
+        led = [LedgerEvent(W, ms("2025-10-16T10:13:33"), "accountClassTransfer", 2000.0,
+                           classify_perp_flow(W, {"type": "accountClassTransfer", "usdc": "2000.0",
+                                                  "toPerp": True})),
+               LedgerEvent(W, ms("2025-10-16T10:14:05"), "send", 2000.0,
+                           classify_perp_flow(W, self.send("", "xyz", "2000.0")))]
+        self.assertEqual([e.perp_flow for e in led], [2000.0, 0.0])
+        me = modified_dietz_denominator([eqp("2025-10-01", 100_000)], led, "2025-10", APPROVED)
+        self.assertEqual(me.flows_net, 2000.0)
+        self.assertEqual(me.flows_gross, 2000.0)   # counted once: the xyz leg is internal
+        self.assertEqual(me.flow_events, 1)
+
+    def test_coincident_pair_2_january_2026_counts_both_events(self):
+        """Self-send spot->perp 14,172.82 then ACT perp->spot 14,171.82: amounts differ by $1.00 and
+        directions are opposite, so they are two movements. Net is ~$1 but gross is both."""
+        led = [LedgerEvent(W, ms("2026-01-27T16:32:06"), "send", 14172.82,
+                           classify_perp_flow(W, self.send("spot", "", "14172.82"))),
+               LedgerEvent(W, ms("2026-01-27T16:32:37"), "accountClassTransfer", 14171.82,
+                           classify_perp_flow(W, {"type": "accountClassTransfer", "usdc": "14171.82",
+                                                  "toPerp": False}))]
+        self.assertEqual([e.perp_flow for e in led], [14172.82, -14171.82])
+        me = modified_dietz_denominator([eqp("2026-01-01", 100_000)], led, "2026-01", APPROVED)
+        self.assertAlmostEqual(me.flows_net, 1.00, places=2)
+        self.assertAlmostEqual(me.flows_gross, 28344.64, places=2)   # NOT deduplicated
+        self.assertEqual(me.flow_events, 2)
+
+    # --- the gates still key off gross, now fed by self-send flows ------------------------------
+
+    def _month_with_self_send_gross(self, amounts):
+        led = [LedgerEvent(W, ms(f"2026-03-{10 + i:02d}"), "send", a,
+                           classify_perp_flow(W, self.send("", "spot", str(a))))
+               for i, a in enumerate(amounts)]
+        return modified_dietz_denominator([eqp("2026-03-01", 100_000)], led, "2026-03", APPROVED)
+
+    def test_gate_reliable_below_10_pct(self):
+        me = self._month_with_self_send_gross([5_000])
+        self.assertEqual(me.flows_gross, 5_000)
+        self.assertEqual(me.status, "reliable")
+
+    def test_gate_approximate_above_10_pct(self):
+        me = self._month_with_self_send_gross([20_000])
+        self.assertEqual(me.flows_gross, 20_000)
+        self.assertEqual(me.status, "approximate")
+        self.assertIn("20%", me.reason)
+
+    def test_gate_unavailable_above_50_pct(self):
+        me = self._month_with_self_send_gross([30_000, 30_000])
+        self.assertEqual(me.flows_gross, 60_000)
+        self.assertEqual(me.status, "unavailable")
+        self.assertIsNone(me.denominator)
+        self.assertIn("limit 50%", me.reason)
+
+
+class EquityBasisProvenance(unittest.TestCase):
+    """A snapshot written before 2026-12-06 was main-dex-only and understates a HIP-3 wallet ~5x.
+    Nothing in a stored row distinguishes those from the all-dex ones written after, so an
+    unknown-provenance snapshot must be refused for BOTH V_start and copy sizing."""
+
+    def test_portfolio_series_without_a_basis_is_still_all_dex(self):
+        # These come from `portfolio`, which reports the sum over every perp dex by construction.
+        for series in ("perpAllTime", "perpMonth", "perpWeek", "perpDay"):
+            self.assertTrue(is_all_dex(EquityPoint(W, 0, 1.0, series)), series)
+
+    def test_snapshot_without_a_basis_is_refused(self):
+        self.assertFalse(is_all_dex(EquityPoint(W, 0, 1.0, "snapshot")))
+
+    def test_snapshot_is_trusted_only_when_it_declares_the_basis(self):
+        self.assertTrue(is_all_dex(EquityPoint(W, 0, 1.0, "snapshot", basis=ALL_DEX)))
+
+    def test_unknown_series_without_a_basis_is_refused(self):
+        self.assertFalse(is_all_dex(EquityPoint(W, 0, 1.0, "something_new")))
+
+    def test_pre_fix_snapshot_cannot_be_chosen_for_v_start(self):
+        stale = EquityPoint(W, ms("2026-03-01T00:30"), 9_000, "snapshot")           # no basis
+        me = modified_dietz_denominator([stale], [], "2026-03", APPROVED)
+        self.assertEqual(me.status, "unavailable")
+        self.assertIn("no perp account-value point", me.reason)
+        self.assertIsNone(me.v_start)
+        fixed = EquityPoint(W, ms("2026-03-01T00:30"), 48_000, "snapshot", basis=ALL_DEX)
+        ok = modified_dietz_denominator([fixed], [], "2026-03", APPROVED)
+        self.assertEqual(ok.status, "reliable")
+        self.assertEqual(ok.v_start, 48_000)
+
+    def test_pre_fix_snapshot_cannot_be_chosen_for_copy_sizing(self):
+        fs = [fill("2026-01-02T12:00", "B", 1, 500, 0)]
+        stale = [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "snapshot")]         # no basis
+        ev = CopySizing().run_eval(fs, stale)[0]
+        self.assertEqual(ev.source_equity_reliability, "unavailable")
+        self.assertFalse(ev.copyable)
+        fixed = [EquityPoint(W, ms("2026-01-02T11:30"), 10_000, "snapshot", basis=ALL_DEX)]
+        ev = CopySizing().run_eval(fs, fixed)[0]
+        self.assertEqual(ev.source_equity_reliability, "ok")
+        self.assertAlmostEqual(ev.pct_of_equity, 0.05)
+
+    def test_migration_is_additive_and_rewrites_no_stored_value(self):
+        import os
+        import sqlite3
+        import tempfile
+        from wallet_judge.store import Store
+        path = os.path.join(tempfile.mkdtemp(), "legacy.sqlite")
+        legacy = sqlite3.connect(path)      # the pre-migration schema, without `basis`
+        legacy.execute("CREATE TABLE equity (wallet TEXT, time_ms INTEGER, account_value REAL, "
+                       "series TEXT, PRIMARY KEY (wallet, time_ms))")
+        legacy.executemany("INSERT INTO equity VALUES (?,?,?,?)",
+                           [(W, 1000, 9_024.67, "snapshot"), (W, 2000, 48_352.56, "perpWeek")])
+        legacy.commit()
+        legacy.close()
+
+        store = Store(path)                 # constructing it runs the migration
+        cols = {r[1] for r in store.db.execute("PRAGMA table_info(equity)")}
+        self.assertIn("basis", cols)
+        pts = store.equity(W)
+        self.assertEqual([p.account_value for p in pts], [9_024.67, 48_352.56])   # values untouched
+        self.assertEqual([p.basis for p in pts], [None, None])                    # not defaulted
+        snap, hist = pts
+        self.assertFalse(is_all_dex(snap))  # the legacy snapshot is refused
+        self.assertTrue(is_all_dex(hist))   # the legacy portfolio point still works
+        store.close()

@@ -68,12 +68,31 @@ class LedgerEvent:
     perp_flow: Optional[float] = None   # signed USDC into (+) / out of (-) the perp account; None = unclassifiable
 
 
+# `portfolio` series are all-dex by construction: that endpoint reports the sum over every perp dex
+# (verified live to the cent). A "snapshot" is only all-dex if whoever wrote it says so.
+PORTFOLIO_SERIES = ("perpAllTime", "perpMonth", "perpWeek", "perpDay")
+ALL_DEX = "all_dex"
+
+
 @dataclass(frozen=True)
 class EquityPoint:
     wallet: str
     time_ms: int
     account_value: float
     series: str          # which provider series it came from
+    basis: Optional[str] = None   # "all_dex" = every perp dex; None = provenance unknown, do not assume
+
+
+def is_all_dex(p: "EquityPoint") -> bool:
+    """Is this point the same quantity as the Impact % denominator (all perp dexes)?
+
+    Points written before the basis column existed carry None. For `portfolio` series that is still
+    provably all-dex. For a snapshot it is not: snapshots written before the 2026-12-06 fix were
+    main-dex-only (understating HIP-3 wallets ~5x), and nothing in the stored row distinguishes them
+    from the all-dex ones written after it. Unknown-provenance snapshots are therefore refused rather
+    than assumed - excluding a good row is harmless, including a bad one corrupts the denominator.
+    """
+    return p.basis == ALL_DEX or (p.basis is None and p.series in PORTFOLIO_SERIES)
 
 
 @dataclass(frozen=True)

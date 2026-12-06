@@ -8,7 +8,7 @@ import urllib.request
 from collections import deque
 from typing import Callable, Optional
 
-from ..models import AssetMeta, Candle, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
+from ..models import ALL_DEX, AssetMeta, Candle, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
 from ..trades import coins_starting_mid_position
 from .base import DataProvider
 
@@ -89,13 +89,20 @@ def classify_perp_flow(wallet: str, d: dict) -> Optional[float]:
         # moves nothing there - the same reason `spotTransfer` is 0.0. Perp margin is USDC-only, so a
         # non-USDC send that claims to touch a perp dex is not understood and stays unclassified.
         dest, src = str(d.get("destination", "")).lower(), str(d.get("user", "")).lower()
-        if str(d.get("sourceDex", "")) == SPOT_DEX and str(d.get("destinationDex", "")) == SPOT_DEX:
+        src_dex, dst_dex = str(d.get("sourceDex", "")), str(d.get("destinationDex", ""))
+        if src_dex == SPOT_DEX and dst_dex == SPOT_DEX:
             return 0.0
         val = d.get("usdcValue", d.get("amount"))
-        # A self-send moves funds between this wallet's own dexes/accounts. Which of those legs sit on
-        # a perp dex decides the sign, so it needs a rule Harry has approved: left unclassified.
-        if val is None or dest == src or d.get("token", "USDC") != "USDC":
+        if val is None or d.get("token", "USDC") != "USDC":
             return None
+        if dest == src:
+            # Self-send between this wallet's own accounts (Harry's approved boundary rule, 2026-12-06):
+            # the measured account is every perp dex, so only crossing the spot boundary is a flow.
+            # perp -> spot = out, spot -> perp = in, perp -> perp (HIP-3 included) = internal.
+            left_perp, entered_perp = src_dex != SPOT_DEX, dst_dex != SPOT_DEX
+            if left_perp == entered_perp:
+                return 0.0
+            return abs(_f(val)) if entered_perp else -abs(_f(val))
         if dest == w:
             return abs(_f(val))
         if src == w:
@@ -230,7 +237,7 @@ class HyperliquidProvider(DataProvider):
                 if name != series:
                     continue
                 for t, v in payload.get("accountValueHistory", []):
-                    pts[int(t)] = EquityPoint(wallet, int(t), _f(v), series)
+                    pts[int(t)] = EquityPoint(wallet, int(t), _f(v), series, basis=ALL_DEX)
         out = sorted(pts.values(), key=lambda p: p.time_ms)
         cov = Coverage(wallet, "equity", out[0].time_ms if out else None,
                        out[-1].time_ms if out else None, len(out), truncated=False,
@@ -255,7 +262,7 @@ class HyperliquidProvider(DataProvider):
             except Exception:  # noqa: BLE001 - one dex failing must not silently shrink the total
                 raise
             total += _f(other.get("marginSummary", {}).get("accountValue"))
-        return EquityPoint(wallet, int(st.get("time", time.time() * 1000)), total, "snapshot")
+        return EquityPoint(wallet, int(st.get("time", time.time() * 1000)), total, "snapshot", basis=ALL_DEX)
 
     def perp_dexes(self) -> list[str]:
         """'' = the main perp dex; others are HIP-3 builder-deployed dexes (coins like 'xyz:SILVER')."""

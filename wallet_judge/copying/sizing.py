@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 from typing import Callable, Optional, Sequence
 
-from ..models import AssetMeta, EquityPoint, LedgerEvent
+from ..models import is_all_dex, AssetMeta, EquityPoint, LedgerEvent
 from ..trades import Order
 
 HOUR_MS = 3_600_000
@@ -64,7 +64,9 @@ class SourceEquityLookup:
     """Last observed account value at or before t, graded for reliability."""
 
     def __init__(self, points: Sequence[EquityPoint], ledger: Sequence[LedgerEvent], cfg: SizingConfig):
-        self.points = sorted(points, key=lambda p: p.time_ms)
+        # Only points on the all-dex basis: a main-dex-only snapshot understates a HIP-3 wallet's
+        # equity ~5x, which would overstate the copy percentage by the same factor.
+        self.points = sorted((p for p in points if is_all_dex(p)), key=lambda p: p.time_ms)
         self.times = [p.time_ms for p in self.points]
         self.ledger_times = sorted(e.time_ms for e in ledger)
         self.cfg = cfg

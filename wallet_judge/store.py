@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS funding (wallet TEXT, time_ms INTEGER, coin TEXT, usd
     PRIMARY KEY (wallet, time_ms, coin));
 CREATE TABLE IF NOT EXISTS ledger (wallet TEXT, time_ms INTEGER, kind TEXT, usdc REAL, perp_flow REAL);
 CREATE TABLE IF NOT EXISTS equity (wallet TEXT, time_ms INTEGER, account_value REAL, series TEXT,
-    PRIMARY KEY (wallet, time_ms));
+    basis TEXT, PRIMARY KEY (wallet, time_ms));
 CREATE TABLE IF NOT EXISTS coverage (wallet TEXT, kind TEXT, data TEXT, fetched_ms INTEGER,
     PRIMARY KEY (wallet, kind));
 CREATE TABLE IF NOT EXISTS my_equity (time_ms INTEGER PRIMARY KEY, value REAL, note TEXT);
@@ -33,6 +33,15 @@ class Store:
     def __init__(self, path: str):
         self.db = sqlite3.connect(path)
         self.db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Additive only. Never rewrites a stored value: existing equity rows keep basis NULL, which
+        `models.is_all_dex` reads as 'provenance unknown' rather than as all-dex."""
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(equity)")}
+        if "basis" not in cols:
+            self.db.execute("ALTER TABLE equity ADD COLUMN basis TEXT")
+            self.db.commit()
 
     def close(self):
         self.db.close()
@@ -62,8 +71,8 @@ class Store:
         self.db.commit()
 
     def put_equity(self, pts: list[EquityPoint]):
-        self.db.executemany("INSERT OR REPLACE INTO equity VALUES (?,?,?,?)",
-                            [(p.wallet, p.time_ms, p.account_value, p.series) for p in pts])
+        self.db.executemany("INSERT OR REPLACE INTO equity VALUES (?,?,?,?,?)",
+                            [(p.wallet, p.time_ms, p.account_value, p.series, p.basis) for p in pts])
         self.db.commit()
 
     def put_coverage(self, cov: Coverage, fetched_ms: int):
@@ -86,8 +95,10 @@ class Store:
                 self.db.execute("SELECT time_ms, kind, usdc, perp_flow FROM ledger WHERE wallet=? ORDER BY time_ms", (wallet,))]
 
     def equity(self, wallet: str) -> list[EquityPoint]:
-        return [EquityPoint(wallet, t, v, s) for t, v, s in
-                self.db.execute("SELECT time_ms, account_value, series FROM equity WHERE wallet=? ORDER BY time_ms", (wallet,))]
+        """Basis is returned exactly as stored - NULL stays None, never defaulted to all-dex."""
+        return [EquityPoint(wallet, t, v, s, b) for t, v, s, b in
+                self.db.execute("SELECT time_ms, account_value, series, basis FROM equity "
+                                "WHERE wallet=? ORDER BY time_ms", (wallet,))]
 
     def coverage(self, wallet: str, kind: str) -> Optional[Coverage]:
         r = self.db.execute("SELECT data FROM coverage WHERE wallet=? AND kind=?", (wallet, kind)).fetchone()
