@@ -157,7 +157,7 @@ class Caps(Base):
         pl.refresh_tier0(self.store, S, {"s"}, NOW)
         calls = []
         orig = pl.tier2_one
-        pl.tier2_one = lambda store, prov, c, now: (calls.append(c.address), pl._set(store, c, now, status="evaluated"))[1]
+        pl.tier2_one = lambda store, prov, c, now, *a: (calls.append(c.address), pl._set(store, c, now, status="evaluated"))[1]
         try:
             out = pl.run_pipeline(self.store, S, FakeProvider(), tier2_cap=1, now_ms=NOW)
         finally:

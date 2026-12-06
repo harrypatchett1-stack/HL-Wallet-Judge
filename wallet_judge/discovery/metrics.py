@@ -18,6 +18,8 @@ from ..scoring.impact import month_key
 from ..trades import build_round_trips
 
 TIER1, TIER2 = "tier1_weekly_pnl_proxy", "tier2_fills"
+TIER1_VAULT = "tier1_vault_proxy"          # a vault's own exchange P&L series (vaultDetails.portfolio)
+SCOPE_PERSONAL, SCOPE_VAULT = "personal", "vault"   # whose performance a metric set describes - never mixed
 NEGLIGIBLE_GAINS_USD = 100.0          # below this, best-month share is meaningless
 MIN_MONTHS_FOR_SHARE = 3
 ADEQUATE_MONTHS = 6
@@ -104,7 +106,8 @@ def summarise_months(monthly: dict[str, float], current_month: str, basis: str,
 
 
 # ---- tier 1: the weekly series from `portfolio` ------------------------------------------------
-def tier1_from_portfolio(portfolio: list | dict, now_ms: int, account_value: Optional[float] = None) -> dict:
+def tier1_from_portfolio(portfolio: list | dict, now_ms: int, account_value: Optional[float] = None,
+                         scope: str = SCOPE_PERSONAL, may_include_vault_pnl: bool = False) -> dict:
     """`portfolio` payload -> proxy metrics. Weekly cumulative pnl deltas are bucketed into calendar months
     by point timestamp; a month is active if any delta inside it is non-zero."""
     d = dict(portfolio) if not isinstance(portfolio, dict) else portfolio
@@ -119,17 +122,24 @@ def tier1_from_portfolio(portfolio: list | dict, now_ms: int, account_value: Opt
         if abs(delta) > 1e-9:
             touched.add(m)
     monthly = {m: v for m, v in monthly.items() if m in touched}
-    out = summarise_months(monthly, _month_of(now_ms), TIER1, history_from_ms=hist[0][0] if hist else None)
+    basis = TIER1_VAULT if scope == SCOPE_VAULT else TIER1
+    out = summarise_months(monthly, _month_of(now_ms), basis, history_from_ms=hist[0][0] if hist else None)
+    note = ("PROXY: the VAULT's exchange weekly P&L series (pooled account), weekly-sampled; unrealised treatment "
+            "unverified; vault performance, not the leader's" if scope == SCOPE_VAULT else
+            "PROXY: exchange weekly P&L series, weekly-sampled; unrealised treatment unverified; "
+            "not equivalent to fill-derived (tier2) metrics")
+    if may_include_vault_pnl:
+        note += "; this address LEADS a vault and its portfolio series may include vault-derived P&L - NOT its personal trading record"
     out.update({"account_age_weeks": max(0, len(hist) - 1), "lifetime_volume_usd": float(all_time.get("vlm") or 0),
-                "account_value_usd": account_value,
-                "proxy_note": "PROXY: exchange weekly P&L series, weekly-sampled; unrealised treatment unverified; "
-                              "not equivalent to fill-derived (tier2) metrics"})
+                "account_value_usd": account_value, "scope": scope, "may_include_vault_pnl": bool(may_include_vault_pnl),
+                "proxy_note": note})
     return out
 
 
 # ---- tier 2: fills + funding (approved Net P&L and trade definitions) ---------------------------
 def tier2_from_fills(fills: Iterable[Fill], funding: Iterable[FundingEvent], now_ms: int,
-                     history_from_ms: Optional[int] = None, completeness: Optional[str] = None) -> dict:
+                     history_from_ms: Optional[int] = None, completeness: Optional[str] = None,
+                     scope: str = SCOPE_PERSONAL) -> dict:
     perp = [f for f in fills if f.is_perp]
     active = {month_key(f.time_ms) for f in perp}          # a month needs a FILL to be active (funding-only is not)
     monthly: dict[str, float] = defaultdict(float)
@@ -141,5 +151,9 @@ def tier2_from_fills(fills: Iterable[Fill], funding: Iterable[FundingEvent], now
             monthly[m] += e.usdc
     monthly = {m: v for m, v in monthly.items() if m in active}
     closed = sum(1 for r in build_round_trips(perp) if r.is_closed)
-    return summarise_months(monthly, month_key(now_ms), TIER2, round_trips=closed,
-                            history_from_ms=history_from_ms, completeness=completeness)
+    out = summarise_months(monthly, month_key(now_ms), TIER2, round_trips=closed,
+                           history_from_ms=history_from_ms, completeness=completeness)
+    out["scope"] = scope
+    if scope == SCOPE_VAULT:
+        out["scope_note"] = "fills of the VAULT address: pooled-account performance, not the leader's personal trading"
+    return out

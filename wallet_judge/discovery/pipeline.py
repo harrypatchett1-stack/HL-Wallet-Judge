@@ -16,11 +16,12 @@ from typing import Callable, Optional
 from ..config import Settings
 from ..copying.sizing import SizingConfig
 from ..ingest import ingest_wallet
-from ..models import Candidate, CandidateEvent
+from ..models import ROLE_LEADER, ROLE_VAULT, ROLE_WALLET, Candidate, CandidateEvent, VaultLink
 from ..providers.hyperliquid import HyperliquidProvider, WeightLimiter, _f
 from ..report import compute_reports
 from ..store import Store
-from .metrics import tier1_from_portfolio, tier2_from_fills
+from .metrics import SCOPE_PERSONAL, SCOPE_VAULT, tier1_from_portfolio, tier2_from_fills
+from .sources import add_role
 
 DAY_MS = 86_400_000
 BACKOFF_MS = (3_600_000, 4 * 3_600_000, 24 * 3_600_000)   # then parked for the operator
@@ -83,12 +84,17 @@ def profile_label(summary: dict) -> str:
     return ""
 
 
-def compute_priority(summary: dict, tier1: Optional[dict], profile: str, seeds: set) -> tuple[float, list[str]]:
+def compute_priority(summary: dict, tier1: Optional[dict], profile: str, seeds: set,
+                     roles: frozenset = frozenset()) -> tuple[float, list[str]]:
     """Queue ORDER with reasons. Explicitly not quality: longevity and evidence first, because those are
-    the wallets whose consistency can actually be judged; recency and seed proximity break ties."""
+    the wallets whose consistency can actually be judged; recency and seed proximity break ties.
+    The "public track record" bonus goes to the VAULT entity (the account that trades), never to a
+    leader address, whose portfolio series may include vault P&L (Harry, 2026-12-06)."""
     score, why = 0.0, []
-    if any(s in ("vault",) for s in summary.get("sources", [])):
-        score += 2; why.append("vault leader (public track record)")
+    if ROLE_VAULT in roles:
+        score += 2; why.append("vault entity (pooled account with a public track record)")
+    if ROLE_LEADER in roles and ROLE_VAULT not in roles:
+        why.append("leads a vault: its own P&L series may include vault P&L, no track-record bonus")
     seeds_hit = summary.get("seed_counterparties", 0)
     if seeds_hit:
         score += 3; why.append(f"counterparty of {seeds_hit} seed trade(s)")
@@ -98,12 +104,14 @@ def compute_priority(summary: dict, tier1: Optional[dict], profile: str, seeds: 
     days = summary.get("distinct_days") or 0
     if days >= 2:
         score += 1; why.append(f"seen on {days} day(s)")
-    if tier1:
+    if tier1 and not tier1.get("may_include_vault_pnl"):
         m = tier1.get("months_active") or 0
         if m:
             add = min(m / 6.0, 3.0); score += add; why.append(f"{m} active month(s) in the exchange P&L series (proxy)")
         if tier1.get("evidence_level") == "adequate":
             score += 2; why.append("adequate longevity evidence (proxy)")
+    elif tier1 and tier1.get("may_include_vault_pnl"):
+        why.append("longevity proxy not credited: may include vault P&L")
         if (tier1.get("drawdown_now_usd") or 0) > 0 and m >= 6:
             why.append("currently in a drawdown with a long record - review, don't skip")
     if profile == "market-maker-like":
@@ -123,25 +131,57 @@ def refresh_tier0(store: Store, settings: Settings, seeds: set, now_ms: int, add
                                        if x.source == "ws_trades" and json.loads(x.detail).get("seed_counterparties"))
         t1 = store.tier1(c.address)
         profile = profile_label(s)
-        prio, why = compute_priority(s, t1["metrics"] if t1 else None, profile, seeds)
+        prio, why = compute_priority(s, t1["metrics"] if t1 else None, profile, seeds, c.role_set)
         changes = {"profile": profile, "priority": prio, "priority_reasons": "; ".join(why)}
         if c.status == "new":
             changes["status"] = "tier1_pending"
+        if "ws_trades" in s.get("sources", []) and ROLE_VAULT not in c.role_set and ROLE_WALLET not in c.role_set:
+            c = add_role(store, c.address, ROLE_WALLET, now_ms, "own perp trades observed on the trades feed")
         _set(store, c, now_ms, **changes)
         n += 1
     return n
 
 
 # ---- tier 1 ------------------------------------------------------------------------------------
+def _record_vault_details(store: Store, c: Candidate, d: dict, now_ms: int) -> None:
+    """vaultDetails is a second, richer observation of the same relationship: keep it with its own provenance."""
+    leader = str(d.get("leader") or "").lower()
+    if not leader:
+        return
+    rel = d.get("relationship") or {}
+    data = rel.get("data") or {}
+    children = data.get("childAddresses") or []
+    rel_type = str(rel.get("type") or "normal")
+    if children and rel_type == "normal":
+        rel_type = "parent"
+    store.put_vault_link(VaultLink(c.address, leader, rel_type, str(data.get("parentAddress") or "").lower(),
+                                   json.dumps([str(x).lower() for x in children]), str(d.get("name") or ""), 0, 0.0,
+                                   bool(d.get("isClosed")), len(d.get("followers") or []),
+                                   float(d.get("leaderFraction") or -1), float(d.get("leaderCommission") or -1),
+                                   source="vault_details", observed_ms=now_ms))
+    add_role(store, leader, ROLE_LEADER, now_ms, f"leads vault {c.address[:10]} (vaultDetails)")
+
+
 def tier1_one(store: Store, provider: HyperliquidProvider, limiter: MeteredLimiter, c: Candidate, now_ms: int) -> Candidate:
     before = limiter.total
     try:
-        portfolio = provider.post({"type": "portfolio", "user": c.address}) or []
-        eq = provider.current_equity(c.address)        # all-dex basis, same as the Impact denominator
-        metrics = tier1_from_portfolio(portfolio, now_ms, account_value=eq.account_value)
+        roles = c.role_set
+        if ROLE_VAULT in roles:
+            # The vault's OWN series: pooled-account performance. Labelled as such, never the leader's.
+            d = provider.post({"type": "vaultDetails", "vaultAddress": c.address}) or {}
+            _record_vault_details(store, c, d, now_ms)
+            portfolio = d.get("portfolio") or provider.post({"type": "portfolio", "user": c.address}) or []
+            eq = provider.current_equity(c.address)
+            metrics = tier1_from_portfolio(portfolio, now_ms, account_value=eq.account_value, scope=SCOPE_VAULT)
+            payload = {"vault_details_keys": sorted(d.keys()), "leader": d.get("leader"), "followers": len(d.get("followers") or [])}
+        else:
+            portfolio = provider.post({"type": "portfolio", "user": c.address}) or []
+            eq = provider.current_equity(c.address)        # all-dex basis, same as the Impact denominator
+            metrics = tier1_from_portfolio(portfolio, now_ms, account_value=eq.account_value, scope=SCOPE_PERSONAL,
+                                           may_include_vault_pnl=ROLE_LEADER in roles)
+            payload = {"portfolio_series": [k for k, _ in portfolio] if isinstance(portfolio, list) else list(portfolio)}
         weight = limiter.total - before
-        store.put_tier1(c.address, {"portfolio_series": [k for k, _ in portfolio] if isinstance(portfolio, list) else list(portfolio)},
-                        metrics, weight, now_ms)
+        store.put_tier1(c.address, payload, metrics, weight, now_ms)
         # the ONLY automatic screen besides is_vault: an account with no life at all is not a trader
         if (metrics.get("account_age_weeks") or 0) <= 1 and not metrics.get("months_active") and (eq.account_value or 0) <= 0:
             c = _set(store, c, now_ms, status="screened_out", screen_rule="empty_account", evidence_level="none",
@@ -163,15 +203,72 @@ def _fail(store: Store, c: Candidate, now_ms: int, err: str) -> Candidate:
 
 
 # ---- tier 2 ------------------------------------------------------------------------------------
-def tier2_one(store: Store, provider: HyperliquidProvider, c: Candidate, now_ms: int) -> Candidate:
+PAGE = 2000
+RECENT_MS = 90 * 86_400_000
+
+
+def perp_activity_check(provider: HyperliquidProvider, limiter: MeteredLimiter, address: str, now_ms: int) -> dict:
+    """Does this address have perp activity OF ITS OWN? Authoritative for whether a Tier-2 slot is spent.
+
+    Scope verified 2026-12-06: one userFillsByTime page from t=0 returns fills across the main perp dex AND
+    the HIP-3 dexes (coins like `xyz:NVDA`); spot (`@n`, `A/B`) and prediction markets (`#n`) are excluded by
+    Fill.is_perp. A full first page with zero perp fills (an early spot-only history) triggers one page from
+    the last 90 days; a main-dex clearinghouse read adds live positions. Every signal and the deciding one
+    are returned so the decision can be audited."""
+    before = limiter.total
+    def perp_count(rows):
+        return sum(1 for r in rows if not (str(r.get("coin", "")).startswith(("@", "#")) or "/" in str(r.get("coin", ""))))
+    page1 = provider.post({"type": "userFillsByTime", "user": address, "startTime": 0}) or []
+    out = {"page1_fills": len(page1), "page1_perp": perp_count(page1), "recent_perp": None, "live_positions": None}
+    if out["page1_perp"] > 0:
+        out["decided_by"] = "page1_perp"
+    else:
+        if len(page1) >= PAGE:
+            recent = provider.post({"type": "userFillsByTime", "user": address, "startTime": now_ms - RECENT_MS}) or []
+            out["recent_perp"] = perp_count(recent)
+        st = provider.post({"type": "clearinghouseState", "user": address}) or {}
+        out["live_positions"] = len(st.get("assetPositions") or [])
+        if out["recent_perp"]:
+            out["decided_by"] = "recent_perp"
+        elif out["live_positions"]:
+            out["decided_by"] = "live_positions"
+        else:
+            out["decided_by"] = "none"
+    out["eligible"] = out["decided_by"] != "none"
+    out["weight"] = round(limiter.total - before, 1)
+    return out
+
+
+def tier2_one(store: Store, provider: HyperliquidProvider, c: Candidate, now_ms: int,
+              limiter: Optional[MeteredLimiter] = None) -> Candidate:
+    limiter = limiter or (provider.limiter if isinstance(provider.limiter, MeteredLimiter) else MeteredLimiter())
+    # ---- the guard runs BEFORE the slot is consumed, and its verdict is logged either way
+    try:
+        chk = perp_activity_check(provider, limiter, c.address, now_ms)
+    except Exception as e:  # noqa: BLE001
+        return _fail(store, c, now_ms, f"tier2 guard: {type(e).__name__}: {e}")
+    if not chk["eligible"]:
+        vaults = [v for v in store.vault_links(c.address) if v.leader_address == c.address]
+        hint = (" trading observed only on vault(s) " + ", ".join(sorted({v.vault_address[:10] for v in vaults}))
+                + ": evaluate the vault entity instead") if vaults else ""
+        detail = f"slot NOT consumed: no own perp activity {json.dumps(chk)}.{hint}"
+        _event(store, c, "guard", c.status, "no_perp_fills", detail, now_ms)
+        return _set(store, c, now_ms, status="no_perp_fills", evidence_level="none", last_error="", attempts=0)
+    _event(store, c, "guard", c.status, "evaluating", f"slot consumed: own perp activity {json.dumps(chk)}", now_ms)
+    if ROLE_VAULT not in c.role_set:
+        add_role(store, c.address, ROLE_WALLET, now_ms, f"own perp activity confirmed by the Tier-2 guard ({chk['decided_by']})")
+        c = store.candidate(c.address)
+    scope = SCOPE_VAULT if ROLE_VAULT in c.role_set else SCOPE_PERSONAL
     c = _set(store, c, now_ms, status="evaluating")
     try:
         ingest_wallet(provider, store, c.address, now_ms)
         rep = compute_reports(store, provider, SizingConfig(), "historical", wallets=[c.address], now_ms=now_ms)[0]
+        rep["performance_scope"] = scope
         store.put_report_cache(c.address, rep, now_ms)
         cov = store.coverage(c.address, "fills")
         m = tier2_from_fills(store.fills(c.address), store.funding(c.address), now_ms,
-                             history_from_ms=cov.earliest_ms if cov else None, completeness=cov.completeness if cov else None)
+                             history_from_ms=cov.earliest_ms if cov else None, completeness=cov.completeness if cov else None,
+                             scope=scope)
         store.put_tier2(c.address, m, now_ms)
         return _set(store, c, now_ms, status="evaluated", evidence_level=m["evidence_level"], last_error="", attempts=0)
     except Exception as e:  # noqa: BLE001
@@ -252,7 +349,10 @@ def run_pipeline(store: Store, settings: Settings, provider: Optional[Hyperliqui
         if room <= 0:
             out["cap_hit"].append("tier2"); break
         log(f"tier2 {c.address[:10]} (priority {c.priority}: {c.priority_reasons})")
-        c2 = tier2_one(store, provider, c, now_ms)
+        c2 = tier2_one(store, provider, c, now_ms, limiter)
+        if c2.status == "no_perp_fills":
+            out["tier2_skipped_no_perp"] = out.get("tier2_skipped_no_perp", 0) + 1   # slot NOT consumed
+            continue
         out["tier2"] += 1; room -= 1
         if c2.status == "failed":
             out["failures"] += 1

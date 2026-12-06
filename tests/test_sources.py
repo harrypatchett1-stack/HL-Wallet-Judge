@@ -18,20 +18,20 @@ class VaultImport(unittest.TestCase):
 
     def test_leaders_become_candidates_with_one_provenance_row_per_vault(self):
         r = import_vault_leaders(self.store, fetch=lambda: VAULTS, now_ms=1000)
-        self.assertEqual(r, {"vaults": 4, "leaders": 2, "vault_addresses": 3, "skipped": 1})
+        self.assertEqual(r, {"vaults": 4, "leaders": 2, "vault_addresses": 3, "links": 3, "skipped": 1})
         self.assertEqual(sorted(c.address for c in self.store.candidates()), sorted([L1, L2, V1, V2, V3]))
         s = self.store.sightings(L1)
         self.assertEqual(sorted(x.coin for x in s), sorted([V1, V2]))        # two vaults -> two provenance rows
         self.assertEqual({x.source for x in s}, {"vault"})
         self.assertEqual(self.store.candidate(L2).status, "new")              # address lower-cased
 
-    def test_vault_addresses_are_screened_out_not_deleted(self):
+    def test_vault_addresses_are_evaluable_vault_entities(self):
         import_vault_leaders(self.store, fetch=lambda: VAULTS, now_ms=1000)
         v = self.store.candidate(V1)
-        self.assertEqual((v.status, v.screen_rule), ("screened_out", "is_vault"))
-        self.assertEqual(self.store.sightings(V1)[0].source, "vault_address")  # the fact is kept
-        ev = [e for e in self.store.candidate_events(V1) if e.kind == "screen"]
-        self.assertEqual(ev[0].detail, "is_vault")
+        self.assertEqual((v.status, v.screen_rule, sorted(v.role_set)), ("new", "", ["vault"]))
+        self.assertEqual(self.store.sightings(V1)[0].source, "vault_address")  # provenance on the vault side too
+        self.assertEqual(sorted(self.store.candidate(L1).role_set), ["vault_leader"])
+        self.assertEqual({x.vault_address for x in self.store.vault_links(L1)}, {V1, V2})
 
     def test_reimport_is_idempotent_and_keeps_decisions(self):
         import_vault_leaders(self.store, fetch=lambda: VAULTS, now_ms=1000)

@@ -40,13 +40,16 @@ class CandidatesApi(unittest.TestCase):
 
     def test_three_state_axes_are_distinct(self):
         import_vault_leaders(self.store, fetch=lambda: VAULTS, now_ms=NOW)
-        v = api.candidate_detail(self.store, V1)
-        self.assertEqual((v["status"], v["screen_rule"], v["decision"]), ("screened_out", "is_vault", "undecided"))
+        from wallet_judge.models import Candidate
+        self.store.put_candidate(Candidate(A[8], 1, 1, status="screened_out", screen_rule="empty_account"))
+        v = api.candidate_detail(self.store, A[8])
+        self.assertEqual((v["status"], v["screen_rule"], v["decision"]), ("screened_out", "empty_account", "undecided"))
         api.decide(self.store, {"address": L1, "decision": "rejected", "note": "not for me"})
         l = api.candidate_detail(self.store, L1)
         self.assertEqual((l["status"], l["decision"], l["evidence_level"]), ("new", "rejected", "none"))   # rejected != screened != thin
-        api.unscreen(self.store, V1)
-        self.assertEqual(api.candidate_detail(self.store, V1)["status"], "tier1_pending")
+        self.assertEqual(api.candidate_detail(self.store, V1)["roles"], ["vault"])                       # a vault is an entity, not a screen
+        api.unscreen(self.store, A[8])
+        self.assertEqual(api.candidate_detail(self.store, A[8])["status"], "tier1_pending")
 
     def test_trade_view_frames_what_public_fills_prove(self):
         w = A[0]

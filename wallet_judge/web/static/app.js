@@ -47,25 +47,41 @@ function whyText(why) {
     return `<div class="why">${esc(w.source)}</div>`;
   }).join("");
 }
+function roleBadges(c) {
+  return (c.roles || []).map(r => badge(r === "vault" ? "VAULT" : r === "vault_leader" ? "leads a vault" : "wallet", r === "vault" ? "ok" : r === "vault_leader" ? "warn" : "")).join(" ");
+}
+function linkText(c) {
+  const L = c.links || {as_vault: [], as_leader: []};
+  const a = L.as_vault.map(v => `led by <a href="#wallet/${esc(v.leader)}"><code>${esc(short(v.leader))}</code></a>${v.followers != null ? `, ${v.followers} followers` : ""}${v.leader_fraction != null ? `, leader ${Math.round(v.leader_fraction * 100)}%` : ""}${v.relationship !== "normal" ? ", " + esc(v.relationship) : ""}`);
+  const b = L.as_leader.map(v => `leads <a href="#wallet/${esc(v.vault)}"><code>${esc(v.name || short(v.vault))}</code></a> (tvl ${money(v.tvl)})`);
+  return [...a, ...b].map(x => `<div class="small">${x}</div>`).join("");
+}
 function stateCell(c) {
-  const st = badge(c.status, c.status === "evaluated" ? "ok" : c.status === "failed" ? "bad" : c.status === "screened_out" ? "bad" : "warn");
+  const st = badge(c.status, c.status === "evaluated" ? "ok" : c.status === "failed" ? "bad" : c.status === "screened_out" ? "bad" : c.status === "no_perp_fills" ? "bad" : "warn");
   const ev = badge(`evidence: ${c.evidence_level}`, c.evidence_level === "adequate" ? "ok" : "warn");
   const rule = c.screen_rule ? `<div class="small muted">rule: ${esc(c.screen_rule)} <button class="tiny secondary" data-unscreen="${esc(c.address)}">reverse</button></div>` : "";
   const prof = c.profile ? badge(c.profile, "warn") : "";
   const err = c.last_error ? `<div class="small bad" title="${esc(c.last_error)}">${esc(c.last_error.slice(0, 60))}</div>` : "";
-  return `${st} ${ev} ${prof}${rule}${err}`;
+  const np = c.status === "no_perp_fills" ? `<div class="small muted">no own perp fills: Tier-2 slot not consumed</div>` : "";
+  return `${st} ${ev} ${prof}${rule}${err}${np}`;
+}
+function scopeTag(m) {
+  if (!m) return "";
+  if (m.scope === "vault") return ` ${badge("vault perf", "ok")}`;
+  if (m.may_include_vault_pnl) return ` ${badge("may incl. vault P&L", "bad")}`;
+  return "";
 }
 function t1Cells(m) {
   if (!m) return "<td>—</td><td>—</td><td>—</td><td>—</td>";
   const share = m.best_month_share == null ? `<span class="muted" title="${esc(m.best_month_share_note || "")}">n/a</span>` : pct(m.best_month_share);
-  return `<td class="num">${m.account_age_weeks ?? "—"}w</td><td class="num">${m.months_active}</td><td class="num">${pct(m.positive_month_share)}</td><td class="num">${share}</td>`;
+  return `<td class="num">${m.account_age_weeks ?? "—"}w${scopeTag(m)}</td><td class="num">${m.months_active}</td><td class="num">${pct(m.positive_month_share)}</td><td class="num">${share}</td>`;
 }
 function t2Cells(m, ap) {
   if (!m) return "<td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>";
   const share = m.best_month_share == null ? `<span class="muted" title="${esc(m.best_month_share_note || "")}">n/a</span>` : pct(m.best_month_share);
   const labels = ap ? [ap.repeatability, ap.early_edge, ap.velocity].filter(Boolean).map(l => badge(l, "")).join(" ") +
     (ap.completeness && ap.completeness !== "complete" ? " " + badge(ap.completeness, "warn") : "") : "";
-  return `<td class="num">${m.months_active}</td><td class="num">${pct(m.positive_month_share)}</td><td class="num">${share}</td>
+  return `<td class="num">${m.months_active}${scopeTag(m)}</td><td class="num">${pct(m.positive_month_share)}</td><td class="num">${share}</td>
           <td class="num">${m.round_trips_total ?? "—"}</td><td class="num">${money(m.net_total)}</td><td>${labels}</td>`;
 }
 function decisionCell(c) {
@@ -79,12 +95,13 @@ async function loadCandidates() {
   const profSel = $("#f-profile"); if (profSel.selectedIndex === 1) q.set("profile", ""); if (profSel.selectedIndex === 2) q.set("profile", "market-maker-like");
   const [rows, counts] = await Promise.all([api("/api/candidates?" + q), api("/api/candidates/counts")]);
   $("#counts").innerHTML = `${counts.total} candidates · ${counts.new_24h} new in 24h · ` +
-    Object.entries(counts.by_status).map(([k, v]) => `${k} ${v}`).join(" · ");
+    Object.entries(counts.by_status).map(([k, v]) => `${k} ${v}`).join(" · ") +
+    ` · roles: ` + Object.entries(counts.by_role || {}).map(([k, v]) => `${k} ${v}`).join(", ");
   const evalOnly = $("#f-evaluated-only").checked;
   $("#cands tbody").innerHTML = rows.filter(c => !evalOnly || c.status === "evaluated").map(c => `<tr>
     <td><input type="checkbox" data-sel="${esc(c.address)}" ${selected.has(c.address) ? "checked" : ""}></td>
-    <td><a href="#wallet/${esc(c.address)}"><code>${esc(short(c.address))}</code></a><div class="small muted">first ${ago(c.first_seen_ms)}</div></td>
-    <td>${whyText(c.why_entered)}</td>
+    <td><a href="#wallet/${esc(c.address)}"><code>${esc(short(c.address))}</code></a><div>${roleBadges(c)}</div><div class="small muted">first ${ago(c.first_seen_ms)}</div></td>
+    <td>${whyText(c.why_entered)}${linkText(c)}</td>
     <td>${stateCell(c)}</td>
     <td class="small"><b>${c.priority}</b> ${esc(c.priority_reasons)}</td>
     ${t1Cells(c.tier1)}${t2Cells(c.tier2, c.approved)}
@@ -128,8 +145,10 @@ const METRIC_KEYS = [["months_active", "active months"], ["months_spanned", "mon
   ["round_trips_total", "closed round trips"], ["round_trips_per_active_month", "round trips / active month"], ["evidence_level", "evidence"], ["evidence_note", "evidence note"]];
 async function loadWallet(addr) {
   let c; try { c = await api(`/api/candidates/${addr}`); } catch (e) { return toast(e.message, true); }
-  $("#w-title").innerHTML = `<code>${esc(addr)}</code> ${badge(c.status, "warn")} ${badge("evidence: " + c.evidence_level, c.evidence_level === "adequate" ? "ok" : "warn")} ${c.profile ? badge(c.profile, "warn") : ""}`;
-  $("#w-why").innerHTML = whyText(c.why_entered) + `<div class="small muted">why next: <b>${c.priority}</b> ${esc(c.priority_reasons)}</div>`;
+  $("#w-title").innerHTML = `<code>${esc(addr)}</code> ${roleBadges(c)} ${badge(c.status, "warn")} ${badge("evidence: " + c.evidence_level, c.evidence_level === "adequate" ? "ok" : "warn")} ${c.profile ? badge(c.profile, "warn") : ""}`;
+  $("#w-why").innerHTML = whyText(c.why_entered) + linkText(c) + `<div class="small muted">why next: <b>${c.priority}</b> ${esc(c.priority_reasons)}</div>` +
+    (c.performance_scope === "vault" ? `<div class="banner">This is a <b>vault</b>: every figure below is the pooled account's performance, not its leader's personal trading.</div>` : "") +
+    ((c.roles || []).includes("vault_leader") && c.performance_scope !== "vault" ? `<div class="banner">This address <b>leads a vault</b>. Its Tier-1 series may include vault-derived P&L and is not credited as a personal track record. Its own trading, if any, is judged only from its own perp fills.</div>` : "");
   $("#w-decide").innerHTML = decisionCell(c) + ` <button class="tiny secondary" id="w-queue">Evaluate next</button>`;
   $("#w-decide select").onchange = async ev => {
     const note = ev.target.value === "undecided" ? "" : (prompt(`Note for "${ev.target.value}" (optional):`, c.decision_note || "") ?? "");
@@ -171,7 +190,8 @@ async function loadCompare() {
   if (!addrs.length) return ($("#cmp").innerHTML = `<div class="muted">Nothing selected.</div>`);
   const rows = await api("/api/candidates/compare?addresses=" + addrs.join(","));
   const metric = (r, basis, k, fmt) => { const m = r[basis]; if (!m) return "—"; const v = m[k]; return v == null ? "—" : (fmt ? fmt(v) : esc(v)); };
-  const lines = [["status", r => badge(r.status, "warn") + " " + badge(r.evidence_level, r.evidence_level === "adequate" ? "ok" : "warn")],
+  const lines = [["entity", r => roleBadges(r) + (r.performance_scope ? " " + badge("scope: " + r.performance_scope, r.performance_scope === "vault" ? "ok" : "") : "")],
+    ["status", r => badge(r.status, "warn") + " " + badge(r.evidence_level, r.evidence_level === "adequate" ? "ok" : "warn")],
     ["decision", r => esc(r.decision)], ["why next", r => `<span class="small">${esc(r.priority_reasons)}</span>`],
     ["— Tier 1 (proxy) —", () => ""], ["account age (weeks)", r => metric(r, "tier1", "account_age_weeks")], ["active months", r => metric(r, "tier1", "months_active")],
     ["positive-month share", r => metric(r, "tier1", "positive_month_share", pct)], ["best-month share", r => metric(r, "tier1", "best_month_share", pct)], ["max drawdown $", r => metric(r, "tier1", "max_drawdown_usd", money)],

@@ -187,6 +187,36 @@ class Candidate:
     decision: str = "undecided"   # undecided | shortlisted | watching | rejected  - operator only
     decision_note: str = ""
     decision_ms: int = 0
+    # Roles are a SET, never an exclusive type: a wallet may lead a vault, a vault address may lead
+    # another vault. "personal_wallet" is set only when the address's OWN perp activity is observed.
+    roles: str = ""               # comma-separated subset of {personal_wallet, vault, vault_leader}
+
+    @property
+    def role_set(self) -> frozenset:
+        return frozenset(r for r in self.roles.split(",") if r)
+
+
+ROLE_WALLET, ROLE_VAULT, ROLE_LEADER = "personal_wallet", "vault", "vault_leader"
+
+
+@dataclass(frozen=True)
+class VaultLink:
+    """One observed vault <-> leader relationship, with provenance. Never derived: every row is a fact read
+    from the public vault list or vaultDetails at `observed_ms`."""
+    vault_address: str
+    leader_address: str
+    relationship: str             # normal | child | parent
+    parent_address: str = ""
+    child_addresses: str = "[]"   # json list
+    name: str = ""
+    created_ms: int = 0
+    tvl: float = 0.0
+    is_closed: bool = False
+    followers: int = -1           # -1 = not known from this source
+    leader_fraction: float = -1.0
+    leader_commission: float = -1.0
+    source: str = "vault_list"    # vault_list | vault_details
+    observed_ms: int = 0
 
 
 @dataclass(frozen=True)

@@ -219,10 +219,25 @@ def _why_entered(store: Store, address: str) -> list[dict]:
     return sorted(out, key=lambda d: d["source"])
 
 
+def _links(store: Store, address: str) -> dict:
+    """Relationships this address takes part in, split by the role it plays in each. Never inferred."""
+    out = {"as_vault": [], "as_leader": []}
+    for v in store.vault_links(address):
+        d = {"vault": v.vault_address, "leader": v.leader_address, "relationship": v.relationship, "name": v.name,
+             "tvl": v.tvl, "is_closed": v.is_closed, "followers": v.followers if v.followers >= 0 else None,
+             "leader_fraction": v.leader_fraction if v.leader_fraction >= 0 else None, "source": v.source,
+             "parent": v.parent_address or None, "children": json.loads(v.child_addresses or "[]")}
+        (out["as_vault"] if v.vault_address == address else out["as_leader"]).append(d)
+    return out
+
+
 def candidate_row(store: Store, c, with_why: bool = True) -> dict:
     t1, t2, rc = store.tier1(c.address), store.tier2(c.address), store.report_cache(c.address)
     rep = rc[1] if rc else None
-    row = {**c.__dict__, "sighting_summary": store.sighting_summary(c.address),
+    row = {**c.__dict__, "roles": sorted(c.role_set), "links": _links(store, c.address),
+           # tier2 first, then tier1; a tier2 row written before scopes existed falls through to tier1's
+           "performance_scope": ((t2 and t2["metrics"].get("scope")) or (t1 and t1["metrics"].get("scope")) or None),
+           "sighting_summary": store.sighting_summary(c.address),
            "tier1": t1["metrics"] if t1 else None, "tier1_fetched_ms": t1["fetched_ms"] if t1 else None,
            "tier2": t2["metrics"] if t2 else None, "tier2_computed_ms": t2["computed_ms"] if t2 else None,
            "approved": None, "report_computed_ms": rc[0] if rc else None}
@@ -256,8 +271,17 @@ def candidate_counts(store: Store) -> dict:
     by_decision = {r[0]: r[1] for r in store.db.execute("SELECT decision, COUNT(*) FROM candidates GROUP BY decision")}
     by_evidence = {r[0]: r[1] for r in store.db.execute("SELECT evidence_level, COUNT(*) FROM candidates GROUP BY evidence_level")}
     new_24h = store.db.execute("SELECT COUNT(*) FROM candidates WHERE first_seen_ms >= ?", (int(time.time() * 1000) - 86_400_000,)).fetchone()[0]
+    # split by entity role for the observation-period reporting (an address can hold several roles)
+    by_role = {}
+    for roles, n in store.db.execute("SELECT COALESCE(roles,''), COUNT(*) FROM candidates GROUP BY roles"):
+        for r in (roles.split(",") if roles else ["(none yet)"]):
+            by_role[r] = by_role.get(r, 0) + n
+    by_role_status = {}
+    for roles, status, n in store.db.execute("SELECT COALESCE(roles,''), status, COUNT(*) FROM candidates GROUP BY roles, status"):
+        key = "vault" if "vault" in (roles or "").split(",") else ("vault_leader" if "vault_leader" in (roles or "").split(",") else "wallet")
+        by_role_status.setdefault(key, {})[status] = by_role_status.setdefault(key, {}).get(status, 0) + n
     return {"by_status": by_status, "by_decision": by_decision, "by_evidence": by_evidence, "new_24h": new_24h,
-            "total": sum(by_status.values())}
+            "total": sum(by_status.values()), "by_role": by_role, "by_entity_status": by_role_status}
 
 
 def trade_view(store: Store, address: str, fills_limit: int = 200, fills_offset: int = 0) -> Optional[dict]:

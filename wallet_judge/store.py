@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import Optional
 
 from .models import (ApexInstance, Assignment, AssignmentEvent, Candidate, CandidateEvent, Candle, Coverage,
-                     EquityPoint, Fill, FundingEvent, LedgerEvent, Sighting)
+                     EquityPoint, Fill, FundingEvent, LedgerEvent, Sighting, VaultLink)
 from .trades import order_fills
 
 SCHEMA = """
@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS run_log (run_id TEXT PRIMARY KEY, kind TEXT, started_
     items INTEGER, failures INTEGER, api_weight REAL, backlog INTEGER, cap_hit INTEGER, detail TEXT);
 CREATE TABLE IF NOT EXISTS stream_runs (run_id TEXT PRIMARY KEY, started_ms INTEGER, ended_ms INTEGER, coins TEXT,
     coin_sources TEXT, errors TEXT, frames INTEGER, trades INTEGER, sightings INTEGER, reconnects INTEGER);
+-- Vault entities: observed vault<->leader relationships with provenance (additive, 2026-12-06).
+CREATE TABLE IF NOT EXISTS vault_links (vault_address TEXT, leader_address TEXT, relationship TEXT, parent_address TEXT,
+    child_addresses TEXT, name TEXT, created_ms INTEGER, tvl REAL, is_closed INTEGER, followers INTEGER,
+    leader_fraction REAL, leader_commission REAL, source TEXT, observed_ms INTEGER,
+    PRIMARY KEY (vault_address, leader_address, source));
 """
 
 
@@ -69,6 +74,10 @@ class Store:
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(equity)")}
         if "basis" not in cols:
             self.db.execute("ALTER TABLE equity ADD COLUMN basis TEXT")
+            self.db.commit()
+        ccols = {r[1] for r in self.db.execute("PRAGMA table_info(candidates)")}
+        if "roles" not in ccols:
+            self.db.execute("ALTER TABLE candidates ADD COLUMN roles TEXT DEFAULT ''")
             self.db.commit()
 
     def close(self):
@@ -259,18 +268,18 @@ class Store:
 
     # ---- M2 discovery ------------------------------------------------------------------------------
     _CAND_COLS = ("address, first_seen_ms, last_seen_ms, status, evidence_level, profile, priority, priority_reasons, "
-                  "next_due_ms, attempts, last_error, screen_rule, decision, decision_note, decision_ms")
+                  "next_due_ms, attempts, last_error, screen_rule, decision, decision_note, decision_ms, roles")
 
     def put_candidate(self, c: Candidate):
-        self.db.execute(f"INSERT OR REPLACE INTO candidates ({self._CAND_COLS}) VALUES ({','.join('?' * 15)})",
+        self.db.execute(f"INSERT OR REPLACE INTO candidates ({self._CAND_COLS}) VALUES ({','.join('?' * 16)})",
                         (c.address, c.first_seen_ms, c.last_seen_ms, c.status, c.evidence_level, c.profile, c.priority,
                          c.priority_reasons, c.next_due_ms, c.attempts, c.last_error, c.screen_rule, c.decision,
-                         c.decision_note, c.decision_ms))
+                         c.decision_note, c.decision_ms, c.roles))
         self.db.commit()
 
     def candidate(self, address: str) -> Optional[Candidate]:
         r = self.db.execute(f"SELECT {self._CAND_COLS} FROM candidates WHERE address=?", (address.lower(),)).fetchone()
-        return Candidate(*r) if r else None
+        return Candidate(*[x if x is not None else "" for x in r]) if r else None
 
     def candidates(self, status: Optional[str] = None, decision: Optional[str] = None,
                    order: str = "priority DESC, last_seen_ms DESC", limit: int = 100000) -> list[Candidate]:
@@ -280,7 +289,8 @@ class Store:
         if decision:
             where.append("decision=?"); args.append(decision)
         q = f"SELECT {self._CAND_COLS} FROM candidates" + (" WHERE " + " AND ".join(where) if where else "")
-        return [Candidate(*r) for r in self.db.execute(q + f" ORDER BY {order} LIMIT ?", args + [limit])]
+        return [Candidate(*[x if x is not None else "" for x in r])
+                for r in self.db.execute(q + f" ORDER BY {order} LIMIT ?", args + [limit])]
 
     def upsert_sightings(self, rows: list[Sighting]) -> int:
         """Idempotent per (address, source, coin, minute): re-ingesting the same minute REPLACES the bucket
@@ -364,3 +374,24 @@ class Store:
         r = self.db.execute("SELECT COALESCE(SUM(items),0), COALESCE(SUM(api_weight),0) FROM run_log WHERE kind=? AND started_ms>=?",
                             (kind, day_start_ms)).fetchone()
         return int(r[0]), float(r[1])
+
+    # ---- vault entities ------------------------------------------------------------------------------
+    def put_vault_link(self, v: VaultLink):
+        self.db.execute("INSERT OR REPLACE INTO vault_links VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (v.vault_address, v.leader_address, v.relationship, v.parent_address, v.child_addresses, v.name,
+                         v.created_ms, v.tvl, int(v.is_closed), v.followers, v.leader_fraction, v.leader_commission,
+                         v.source, v.observed_ms))
+        self.db.commit()
+
+    def vault_links(self, address: str) -> list[VaultLink]:
+        """Every relationship this address takes part in, as vault OR as leader."""
+        a = address.lower()
+        return [VaultLink(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], bool(r[8]), r[9], r[10], r[11], r[12], r[13])
+                for r in self.db.execute("SELECT * FROM vault_links WHERE vault_address=? OR leader_address=? "
+                                         "ORDER BY observed_ms DESC", (a, a))]
+
+    def vault_addresses(self) -> set:
+        return {r[0] for r in self.db.execute("SELECT DISTINCT vault_address FROM vault_links")}
+
+    def leader_addresses(self) -> set:
+        return {r[0] for r in self.db.execute("SELECT DISTINCT leader_address FROM vault_links")}
