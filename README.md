@@ -57,7 +57,13 @@ Live calls need a machine that can reach `api.hyperliquid.xyz` (your Mac).
   insufficient (<6 months) → negative (median ≤ 0 and total ≤ 0) → one_month_driven (best month > 50% of
   positive months, or mean without best ≤ 0) → volatile (worst month loses more than the median positive month
   gains) → sustained (≥ 0.67 positive, median > 0, mean without best > 0) → mixed.
-- Months with no fills: Impact N/A. Months before the earliest retrievable fill (10k-fill cap): `no_data`.
+- **Fill-history completeness** (per wallet, re-judged from the whole local cache on every `ingest`):
+  `truncated` when some coin's earliest fill we hold already had a position open, so older fills exist that
+  the API did not return; `complete` when the earliest fill is within 14 days of the account's first observed
+  ledger or equity activity; `possibly_truncated` otherwise. There is no fill-count cap in force — live runs
+  returned 14k–49k fills per wallet, so the documented ~10k limit is not used as a signal.
+- Months with no fills: Impact N/A. When the history is `truncated` or `possibly_truncated`, months before the
+  earliest fill we hold are `no_data`, and the month that fill lands in is `partial`.
 - **Copy sizing** (default `same_pct_equity`): pct = source entry notional ÷ source account value at that
   time; copy = pct × your equity snapshot. Below $10 → not copyable, never rounded up. Source equity graded
   `ok` (point ≤1h old, no flows in between), `stale` (≤24h, or flows in between), `unavailable` (no size).

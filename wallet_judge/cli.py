@@ -114,7 +114,7 @@ def main(argv=None):
         for w in a.wallets:
             try:
                 res = ingest_wallet(provider, store, w, now_ms)
-                print(json.dumps(res))
+                print(json.dumps(res), flush=True)   # the run is long; don't sit in the buffer
             except Exception:  # noqa: BLE001 - keep going; report at the end
                 failed += 1
                 print(f"INGEST FAILED for {w}:", file=sys.stderr)
