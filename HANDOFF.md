@@ -1,4 +1,4 @@
-# Handoff: state of Wallet Judge (2026-12-06)
+# Handoff: state of Wallet Judge (2026-12-06, after run 4)
 
 Read README.md first for the approved definitions. This file is the working state.
 
@@ -14,48 +14,119 @@ Read README.md first for the approved definitions. This file is the working stat
   < $10 = not copyable, never rounded up.
 - Do not touch ~/Documents/apex 2.0 (Apex bot). Read-only at most.
 
-## Live findings (runs 1–3)
-- Hyperliquid `portfolio` perpAllTime is WEEKLY (168h gaps). perpMonth ≈ daily, perpWeek/perpDay ≈ 2h.
-  So Impact % is calculable for only 1–2 historical months per wallet.
-- Fill history is capped (not at 10k: got 14k–49k), so 4 of 5 wallets start months after their accounts.
-- Position mismatch SOLVED (run 3, 2026-12-06). The unsigned-short theory was wrong: `startPosition`
-  is correctly signed (26,313 short-dir fills, all negative; zero unsigned). `Fill.signed_start` is a
-  no-op on live data, kept as a guard. Real cause: every fill of one order carries the SAME millisecond
-  and `tid` is a random id, not a sequence, so sorting by (time, tid) scrambled them and broke the
-  startPosition->end chain. `trades.order_fills` now orders same-ms fills by chaining position.
-  Result: live vs derived positions match exactly on 4 of 5 wallets (0 mismatched); chain breaks
-  12,947 -> 0 on the Apex wallet. Round-trip counts roughly halve (521 -> 252) because the old order
-  invented phantom "unobserved" trades; closed-trade counts and realised P&L are unchanged, so
-  Impact % was never affected — trade counts, open positions, month-end unrealised P&L and the
-  truncation flag were.
-- 0xfe7ce058 still shows 102/129 mismatched: not a bug. Its fill history only reaches back 2 days
-  (30,838 fills, 2026-12-04 ->) and 102 of its live coins have no fills at all in the API's response.
+## Hyperliquid API semantics (verified live, don't re-derive)
+- `portfolio` account value = the sum over ALL perp dexes. Verified to the cent: 0xc69ae428 portfolio
+  481,664.75 = main 481,664.75 + other dexes 0.00. `clearinghouseState` with no `dex` is the MAIN dex
+  ONLY (0x73ca19b1: main 8,976 vs all-dex 48,352; 0xfe7ce058: main 9.9M vs all-dex 27.9M).
+  Fills include HIP-3 coins (`xyz:SILVER`), so all-dex equity is the right denominator basis.
+- Equity series: `perpAllTime` weekly (168h median, gaps up to 588h), `perpMonth` daily but only ~30
+  days, `perpWeek`/`perpDay` ~2h but only ~7 days / ~25h. So only the weekly series covers old months.
+- Ledger `send` carries `sourceDex`/`destinationDex`: `""` = the main perp dex, `"spot"` = the spot
+  account, anything else = a HIP-3 dex name (`"xyz"`). This is what decides whether a `send` is a perp
+  flow at all. Also present: `token`, `amount`, `usdcValue`, `fee`, `nativeTokenFee`, `nonce`.
+- Every fill of one order carries the SAME millisecond and `tid` is a random id, not a sequence.
+- 10k-fill cap does NOT apply: live paging returned 14k–49k fills per wallet. `FILLS_RETRIEVABLE_CAP`
+  in providers/hyperliquid.py is now dead code.
+
+## Live findings (runs 1–4)
+- Position mismatch SOLVED (run 3). The unsigned-short theory was wrong: `startPosition` is correctly
+  signed (37,587 short-dir fills across 5 wallets, all negative; zero unsigned). `Fill.signed_start` is
+  a no-op on live data, kept as a guard. Real cause was the same-millisecond ordering above;
+  `trades.order_fills` chains same-ms fills by position. Live vs derived positions now match exactly on
+  4 of 5 wallets; chain breaks 12,947 -> 0 on the Apex wallet. Round-trip counts roughly halve
+  (521 -> 252) because the old order invented phantom "unobserved" trades; closed-trade counts and
+  realised P&L were unchanged, so Impact % was never affected by that bug.
+- 0xfe7ce058 shows 102/129 positions mismatched: not a bug. Its fill history reaches back only 2 days
+  (30,838 fills) and 102 of its live coins have no fills at all in the API's response.
 - 8 chain breaks remain on 0x73ca19b1 (xyz:MRVL, VVV, xyz:XYZ100, BTC): genuine holes in Hyperliquid's
-  returned history — re-queried those windows and we hold every fill the API gives. End positions still
-  match live exactly, so this is cosmetic.
-- Truncation is now re-judged from the whole local store each ingest, so a stale flag self-heals.
+  returned history — re-queried those windows and we hold every fill the API gives. End positions match
+  live exactly, so cosmetic.
+- Truncated history: 3 of 5 wallets (0xfe7ce058, 0xc69ae428, 0x9b864dde). Truncation is re-judged from
+  the whole local store each ingest, so a stale flag self-heals.
+- DEFECT FIXED, run 4 (commit 4a95ba2): `send` ignored its dex fields, so 113 USDC spot->spot transfers
+  were counted as perp flows and 125 non-USDC spot->spot transfers blocked their months. A spot->spot
+  transfer cannot move perp equity — which the code already encoded for `spotTransfer`, the same event
+  under another type name, so it contradicted itself. Corroborated: the two largest such sends ($6.0M
+  USDC, $1.21M HYPE) moved measured equity by −$708k and −$265k, the wrong magnitude for a flow.
+  Effect: 0xd46979f0 2026-12 (Apex-followed) −37.67% approximate (denom $66,372, fictitious $20,000
+  flow) -> **−34.35% reliable** (denom $72,794), i.e. Impact had been overstated in magnitude by 9.7%;
+  0x9b864dde 2026-10 unavailable -> approximate (denom $2,036,690); 0xfe7ce058 2026-12 still
+  unavailable, gross flows $33.2M -> $27.2M.
+- DEFECT FIXED, run 4 (same commit): `current_equity` returned main-dex-only while `equity_history` is
+  all-dex, and both feed V_start. No stored figure was affected — all 24 snapshot rows then in the DB
+  were 136h from a month boundary, outside the 6h window — but the daily job would have walked into it.
+  Confirmed live after the fix: snapshot 9,024.67 -> 47,981.05 for 0x73ca19b1.
+- The equity-correlation method (compare account value either side of a ledger event) CANNOT be
+  validated and must not be used to classify: control events (`deposit`/`withdraw`, whose treatment is
+  not in question) only have equity points at ±96h windows, where trading P&L swamps any single flow.
+  Classify from payload fields and code only.
+
+## Historical monthly equity — ANALYSED, recommend (A) dollars only
+Neither reconstruction survives its own numbers. Nothing was implemented.
+- Option B, bridge from the nearest weekly point: measured drift against the daily series, NET of
+  classified flows (the part a bridge cannot correct) — 24h: median 5.8%, p75 13.5%, p90 31.7%;
+  48h: median 9.2%, p75 24.1%, p90 50.3%; 72h: median 17.8%, p75 34.8%, p90 100.0%. A weekly series
+  means a typical bridge of ~42h and a worst case of 84h+ (294h where gaps run 588h).
+- Measured Impact values are tens of percent (+30.94%, −34.35%), so at a typical bridge the denominator
+  error is comparable to the signal. Worse, the error is a BIAS not noise: bridging from a point after
+  month start uses a V_start inflated by the month's own gains, systematically deflating good months and
+  exaggerating bad ones — which attacks cross-wallet comparability, the whole point of the metric.
+  By the thresholds already in force a bridged month could never honestly beat "approximate" (>10%),
+  and at p90 it exceeds the 50% "unavailable" limit.
+- A third option tested and rejected — roll equity back through realised P&L + flows: the unmodelled
+  unrealised-P&L change is median 15.5–33.1% of equity even on the two wallets with complete fills.
+- Better source: not derivable from the public Info API. True historical account value needs a paid
+  provider or an archive node behind providers/base.py. Meanwhile the daily job makes FUTURE month
+  starts exact via the 2h perpWeek points, which is the real fix and is running.
+
+## Ledger types: current state
+Classified: deposit, withdraw, accountClassTransfer, internalTransfer, subAccountTransfer,
+spotTransfer/spotGenesis/cStakingTransfer (0.0), liquidation (0.0), `send` spot->spot (0.0, run 4),
+`send` with a perp-side leg between different addresses (±usdcValue).
+
+Still UNCLASSIFIED — each blocks Impact % for its month. Classify only with Harry's approval:
+- self-`send` (398 events, 4 wallets) — direction depends on which legs are perp-side. DOUBLE-COUNTING
+  RISK PROVEN: 2 self-sends coincide with an `accountClassTransfer` within 60s and 1% of amount, and
+  one pair CONTRADICTS in direction (self-send spot->perp +14,172.82 then accountClassTransfer
+  perp->spot −14,171.82, 31s apart, 0xc69ae428 2026-01-27). Resolve that overlap before classifying.
+  Blocks 2 months today: 0xd46979f0 2026-01 (1 event), 0xfe7ce058 2026-12 (18 events).
+- vaultDeposit (33), vaultWithdraw (31), vaultDistribution (4), vaultCreate (1),
+  vaultLeaderCommission (1) — turns entirely on whether vault equity sits INSIDE the `portfolio`
+  figure. UNTESTABLE right now: all 5 wallets currently hold $0.00 vault equity. A $10 test deposit
+  into a vault from one of Harry's own wallets would settle it (Harry's call; never move funds).
+- borrowLend (9, `operation: supply`, USDC) — no evidence which account is debited.
+- rewardsClaim (30, `token: ""`) — no evidence where the credit lands.
+- activateDexAbstraction (1, $0.26 fee) — account unknown. Immaterial but blocks 0xc69ae428 2025-10.
+These four groups block nothing today (those months have no equity point anyway) but are latent and
+will start blocking as equity coverage grows.
 
 ## Open items, in order
-1. DONE (2026-12-06) — see the fill-ordering finding above. Committed and pushed as f22abdb
-   (trades.py order_fills/coins_starting_mid_position, store.py, ingest.py, diagnose.py,
-   providers/hyperliquid.py, tests/test_core.py; 47 tests pass). `origin` now uses SSH
-   (~/.ssh/id_ed25519_github), so pushes need no token.
-2. README still says months before the earliest retrievable fill are `no_data` because of a "10k-fill
-   cap". That rule was dropped in commit 7e7bb4e; the line needs rewording to the
-   complete/possibly_truncated/truncated wording. Not changed without Harry's say-so.
-3. Equity coverage: Harry chose (a), daily scheduled ingest. DONE 2026-12-06 —
-   `scripts/daily_ingest.sh` (ingests every wallet in the store, logs to
-   ~/Library/Logs/hl-wallet-judge/ingest.log, trims at 2000 lines) run by launchd agent
-   `com.hlwalletjudge.ingest` daily at 09:00 local. The repo copy of the plist is
-   `scripts/com.hlwalletjudge.ingest.plist`; the live one is ~/Library/LaunchAgents/.
-   Load/unload: `launchctl bootstrap|bootout gui/$(id -u) <plist>`; run now:
-   `launchctl kickstart -p gui/$(id -u)/com.hlwalletjudge.ingest`. Impact % coverage therefore grows
-   from 2026-12-06 onward; it does NOT fix past months.
-   STILL OPEN: whether to also bridge past months from the nearest weekly point, labelled
-   approximate (old option b), or leave those months as dollars only (old option c).
-4. Unclassified ledger types seen live: self-`send`, vaultDeposit/Withdraw/Distribution/Create/
-   LeaderCommission, borrowLend, rewardsClaim, activateDexAbstraction. Each blocks Impact % for its month.
-   Classify only with Harry's approval.
+1. Self-send classification rule — needs Harry's decision, with the accountClassTransfer overlap
+   resolved first. Worked example to be proposed before implementing.
+2. Vault family — needs Harry's decision, or the $10 vault test deposit to make it testable.
+3. borrowLend / rewardsClaim / activateDexAbstraction — need Harry's decision; no data supports a rule.
+4. Sign off (A) dollars-only for past months, closing the equity-coverage question.
+5. 24 stale `snapshot` equity rows are main-dex-only (written before the run-4 fix). Harmless today
+   (136h from any month boundary) but mixed-basis. Delete them? Not done: no-rewrite rule.
+6. Two one-line tidies, not done without Harry's say-so: README still says "Account-value sampling
+   frequency is **not verified**" (runs 1–3 verified it — see the API semantics section); and
+   `FILLS_RETRIEVABLE_CAP` is dead code.
+
+## Infrastructure (run 4)
+- Daily ingest: launchd agent `com.hlwalletjudge.ingest`, 09:00 local, runs `scripts/daily_ingest.sh`,
+  which reads the wallet list FROM THE STORE (so `ingest <new wallet>` once is enough to include it).
+  Log: ~/Library/Logs/hl-wallet-judge/ingest.log, trimmed at 2000 lines. Repo copy of the plist:
+  `scripts/com.hlwalletjudge.ingest.plist`. Verified end to end: runs=1, last exit code 0, 5m16s.
+  Load/unload: `launchctl bootstrap|bootout gui/$(id -u) <plist>`; run now:
+  `launchctl kickstart -p gui/$(id -u)/com.hlwalletjudge.ingest`.
+  NOTE: the job runs from the working tree, so uncommitted changes go live at the next 09:00.
+- `ingest` now prints timestamped, flushed milestones to stderr (stdout block-buffers into a file, so
+  nothing used to be visible until a run ended). Only wallet addresses and record counts are logged.
+- `origin` is SSH: git@github.com:harrypatchett1-stack/HL-Wallet-Judge.git, key
+  ~/.ssh/id_ed25519_github (no passphrase), so pushes need no token. CAVEAT: the `Host github.com`
+  block in ~/.ssh/config is machine-wide with `IdentitiesOnly yes`, so any SSH connection to github.com
+  from this Mac uses that key. ~/.ssh held only known_hosts before, so nothing was displaced; narrow it
+  to a repo-specific host alias if Apex ever needs its own GitHub key.
 
 ## Test wallets (from Apex's state, read-only)
 0xd46979f07f5d1e86ae2dcc5e6e0f3af5fe270471 (Apex follows), 0x73ca19b101b9226671e6487cc9ffcc50bf010b8e
