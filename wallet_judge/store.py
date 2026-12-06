@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS equity (wallet TEXT, time_ms INTEGER, account_value R
 CREATE TABLE IF NOT EXISTS coverage (wallet TEXT, kind TEXT, data TEXT, fetched_ms INTEGER,
     PRIMARY KEY (wallet, kind));
 CREATE TABLE IF NOT EXISTS my_equity (time_ms INTEGER PRIMARY KEY, value REAL, note TEXT);
+CREATE TABLE IF NOT EXISTS marks (coin TEXT, time_ms INTEGER, px REAL, source TEXT, PRIMARY KEY (coin, time_ms));
 CREATE TABLE IF NOT EXISTS wallets (wallet TEXT PRIMARY KEY, label TEXT, added_ms INTEGER);
 """
 
@@ -98,3 +99,17 @@ class Store:
     def my_equity(self) -> list[EquityPoint]:
         return [EquityPoint("me", t, v, n) for t, v, n in
                 self.db.execute("SELECT time_ms, value, note FROM my_equity ORDER BY time_ms")]
+
+    # Mark prices used for month-end unrealised P&L: key = (coin, time the price applies at)
+    def put_marks(self, rows: list[tuple[str, int, float, str]]):
+        self.db.executemany("INSERT OR REPLACE INTO marks VALUES (?,?,?,?)", rows)
+        self.db.commit()
+
+    def marks(self) -> dict[tuple[str, int], float]:
+        return {(c, t): px for c, t, px in self.db.execute("SELECT coin, time_ms, px FROM marks")}
+
+    def latest_marks(self) -> dict[str, tuple[int, float]]:
+        out = {}
+        for c, t, px in self.db.execute("SELECT coin, time_ms, px FROM marks WHERE source='allMids' ORDER BY time_ms"):
+            out[c] = (t, px)
+        return out

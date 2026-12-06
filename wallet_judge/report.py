@@ -4,6 +4,7 @@ from __future__ import annotations
 from .copying.sizing import MyEquitySnapshots, SizingConfig, SourceEquityLookup, evaluate_copyability, summarize
 from .models import AssetMeta, Coverage
 from .scoring.impact import EquityConfig, month_key, monthly_buckets
+from .scoring.repeatability import repeatability_from_months
 from .store import Store
 from .trades import build_orders
 
@@ -15,7 +16,7 @@ def wallet_report(store: Store, wallet: str, my_equity: MyEquitySnapshots,
     cov = store.coverage(wallet, "fills") or Coverage(wallet, "fills", None, None, 0, False)
     months = monthly_buckets(fills, store.funding(wallet), cov, equity=store.equity(wallet),
                              ledger=store.ledger(wallet), last_month=month_key(now_ms), now_ms=now_ms,
-                             cfg=equity_cfg)
+                             cfg=equity_cfg, marks=store.marks(), latest_marks=store.latest_marks())
     current = month_key(now_ms)
 
     flags = []
@@ -23,6 +24,8 @@ def wallet_report(store: Store, wallet: str, my_equity: MyEquitySnapshots,
         flags.append("TRUNCATED_HISTORY")
     if not fills:
         flags.append("NO_FILLS")
+    if months and months[-1].unrealised_warning:
+        flags.append("UNREALISED_WARNING_LATEST_MONTH: " + months[-1].unrealised_warning)
 
     copy = None
     if my_equity.snaps:
@@ -50,7 +53,7 @@ def wallet_report(store: Store, wallet: str, my_equity: MyEquitySnapshots,
             "months_by_impact_status": status_counts,
             "total_net_pnl_usd": sum(b.net_pnl for b in months),
         },
-        "repeatability": "PENDING_APPROVAL",
+        "repeatability": repeatability_from_months([b.to_dict() for b in months]).to_dict(),
         "velocity": "PENDING_APPROVAL",
         "early_edge": "PENDING_APPROVAL",
         "copyability": copy,

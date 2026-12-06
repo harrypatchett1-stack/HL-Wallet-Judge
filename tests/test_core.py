@@ -70,7 +70,7 @@ class ImpactFormula(unittest.TestCase):
         self.assertEqual((e.v_start, e.denominator, e.flow_events), (1050, 1050, 0))
 
     def test_pending_approval_by_default(self):
-        e = modified_dietz_denominator([eqp("2026-01-01", 1000)], [], "2026-01", EquityConfig())
+        e = modified_dietz_denominator([eqp("2026-01-01", 1000)], [], "2026-01", EquityConfig(approved=False))
         self.assertEqual(e.status, "pending_approval")
 
     def test_classify_flows(self):
@@ -151,7 +151,7 @@ class MonthlyBuckets(unittest.TestCase):
 
     def test_default_is_pending_approval(self):
         fs = [fill("2026-01-02", "B", 1, 100, 0)]
-        b = monthly_buckets(fs, [], cov(), equity=[eqp("2026-01-01", 200)])[0]
+        b = monthly_buckets(fs, [], cov(), equity=[eqp("2026-01-01", 200)], cfg=EquityConfig(approved=False))[0]
         self.assertEqual(b.impact_status, "pending_approval")
 
     def test_truncated_history(self):
@@ -254,3 +254,30 @@ class Provider(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Unrealised(unittest.TestCase):
+    def test_positions_at_avg_entry(self):
+        from wallet_judge.trades import positions_at
+        fs = [fill("2026-01-02", "B", 1, 100, 0), fill("2026-01-03", "B", 1, 200, 1),
+              fill("2026-01-04", "A", 1, 180, 2, pnl=30)]
+        p = positions_at(fs, ms("2026-02-01"))["BTC"]
+        self.assertEqual((p.size, p.avg_entry), (1, 150))
+        p = positions_at([fill("2026-01-02", "A", 1, 100, 3)], ms("2026-02-01"))["BTC"]
+        self.assertEqual((p.size, p.avg_entry), (2, None))   # opened before data
+
+    def test_month_end_warning(self):
+        fs = [fill("2026-01-02", "B", 1, 100, 0), fill("2026-01-03", "A", 0.5, 110, 1, pnl=5)]
+        marks = {("BTC", ms("2026-02-01")): 60.0}
+        b = monthly_buckets(fs, [], cov(), equity=[eqp("2026-01-01", 200)], cfg=APPROVED, marks=marks)[0]
+        self.assertAlmostEqual(b.unrealised_pnl, 0.5 * (60 - 100))   # -20
+        self.assertAlmostEqual(b.open_exposure, 30)
+        self.assertAlmostEqual(b.impact_pct, 2.5)                    # Impact stays realised only
+        self.assertIn("10.0% of equity", b.unrealised_warning)
+        self.assertIn("wipes out", b.unrealised_warning)
+
+    def test_missing_mark_is_flagged(self):
+        fs = [fill("2026-01-02", "B", 1, 100, 0)]
+        b = monthly_buckets(fs, [], cov(), equity=[eqp("2026-01-01", 200)], cfg=APPROVED)[0]
+        self.assertEqual(b.unrealised_status, "unavailable")
+        self.assertIn("no mark price", b.unrealised_warning)

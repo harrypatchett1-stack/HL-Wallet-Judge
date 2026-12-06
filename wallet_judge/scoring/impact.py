@@ -16,16 +16,16 @@ from datetime import datetime, timezone
 from typing import Iterable, Optional, Sequence
 
 from ..models import Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
-from ..trades import build_round_trips
+from ..trades import build_round_trips, positions_at
 
 HOUR_MS = 3_600_000
 
 
 @dataclass
 class EquityConfig:
-    """Denominator rules (Modified Dietz). PROPOSED, NOT YET APPROVED by Harry: while
-    `approved` is False, Impact % is reported as unavailable ("pending approval")."""
-    approved: bool = False
+    """Denominator rules (Modified Dietz, perp account). Approved by Harry 2026-12-06.
+    Account-value sampling frequency is NOT verified; months that fail these rules are unavailable."""
+    approved: bool = True                   # approved by Harry 2026-12-06
     start_max_gap_ms: int = 6 * HOUR_MS     # observed account value must be this close to month start
     approx_flow_ratio: float = 0.10         # gross flows above this share of V_start => "approximate"
     max_flow_ratio: float = 0.50            # above this => unavailable
@@ -42,7 +42,7 @@ def month_bounds(m: str) -> tuple[int, int]:
     return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
 
 
-def _months_between(a: str, b: str) -> list[str]:
+def months_between(a: str, b: str) -> list[str]:
     y, m = map(int, a.split("-"))
     yb, mb = map(int, b.split("-"))
     out = []
@@ -136,9 +136,62 @@ class MonthBucket:
     impact_status: str           # ok | approximate | no_trades | equity_unavailable | pending_approval | no_data
     sign: str                    # positive | negative | flat (of net P&L)
     notes: list[str] = field(default_factory=list)
+    # Month-end open positions: shown beside Impact as a warning, NOT part of Impact.
+    open_positions: int = 0
+    unrealised_pnl: Optional[float] = None
+    open_exposure: Optional[float] = None
+    exposure_to_equity: Optional[float] = None
+    unrealised_status: str = "flat"      # flat | ok | partial | unavailable
+    unrealised_warning: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+@dataclass
+class UnrealisedConfig:
+    """When month-end unrealised P&L triggers a warning. Proposed defaults, shown to Harry."""
+    loss_share_of_equity: float = 0.05    # unrealised loss >= 5% of the month's equity base
+    loss_vs_net_pnl: bool = True          # or unrealised loss >= that month's positive net P&L
+
+
+def _month_end_unrealised(b: "MonthBucket", fills, month: str, marks: dict, latest_marks: dict,
+                          now_ms: Optional[int], ucfg: UnrealisedConfig) -> None:
+    lo, hi = month_bounds(month)
+    in_progress = now_ms is not None and hi > now_ms
+    t = now_ms if in_progress else hi
+    pos = positions_at(fills, t + (1 if in_progress else 0))
+    b.open_positions = len(pos)
+    if not pos:
+        b.unrealised_status, b.unrealised_pnl, b.open_exposure = "flat", 0.0, 0.0
+        return
+    upnl, expo, missing = 0.0, 0.0, []
+    for coin, p in pos.items():
+        px = latest_marks.get(coin, (None, None))[1] if in_progress else marks.get((coin, hi))
+        if px is None:
+            missing.append(f"{coin}: no mark price")
+            continue
+        expo += abs(p.size) * px
+        if p.avg_entry is None:
+            missing.append(f"{coin}: entry before data start")
+            continue
+        upnl += p.size * (px - p.avg_entry)
+    b.open_exposure = expo if len(missing) < len(pos) or expo else None
+    b.unrealised_pnl = upnl if len(missing) < len(pos) else None
+    b.unrealised_status = "ok" if not missing else ("partial" if b.unrealised_pnl is not None else "unavailable")
+    base = b.denominator or b.v_start
+    if base and b.open_exposure is not None:
+        b.exposure_to_equity = b.open_exposure / base
+    warn = []
+    if b.unrealised_pnl is not None and b.unrealised_pnl < 0:
+        loss = -b.unrealised_pnl
+        if base and loss >= ucfg.loss_share_of_equity * base:
+            warn.append(f"unrealised loss {loss:,.2f} = {loss / base:.1%} of equity")
+        if ucfg.loss_vs_net_pnl and b.net_pnl > 0 and loss >= b.net_pnl:
+            warn.append(f"unrealised loss {loss:,.2f} wipes out the month's net P&L {b.net_pnl:,.2f}")
+    if missing:
+        warn.append("unrealised P&L incomplete (" + "; ".join(missing) + ")")
+    b.unrealised_warning = "; ".join(warn)
 
 
 def impact_pct(net_pnl: float, denominator: float) -> float:
@@ -148,7 +201,12 @@ def impact_pct(net_pnl: float, denominator: float) -> float:
 def monthly_buckets(fills: Iterable[Fill], funding: Iterable[FundingEvent], coverage: Coverage,
                     equity: Sequence[EquityPoint] = (), ledger: Sequence[LedgerEvent] = (),
                     first_month: Optional[str] = None, last_month: Optional[str] = None,
-                    now_ms: Optional[int] = None, cfg: EquityConfig = EquityConfig()) -> list[MonthBucket]:
+                    now_ms: Optional[int] = None, cfg: EquityConfig = EquityConfig(),
+                    marks: Optional[dict] = None, latest_marks: Optional[dict] = None,
+                    ucfg: "UnrealisedConfig" = None) -> list[MonthBucket]:
+    marks = marks or {}
+    latest_marks = latest_marks or {}
+    ucfg = ucfg or UnrealisedConfig()
     fills = [f for f in fills if f.is_perp]
     equity = sorted(equity, key=lambda p: p.time_ms)
     zero = lambda: {"fills": 0, "trades": 0, "wins": 0, "pnl": 0.0, "fees": 0.0, "funding": 0.0}
@@ -178,7 +236,7 @@ def monthly_buckets(fills: Iterable[Fill], funding: Iterable[FundingEvent], cove
     current = month_key(now_ms) if now_ms else None
 
     out = []
-    for m in _months_between(lo, hi):
+    for m in months_between(lo, hi):
         if coverage.truncated and coverage_start and m < coverage_start:
             out.append(MonthBucket(m, "no_data", 0, 0, 0, None, 0, 0, 0, 0, None, None, 0.0, "unavailable",
                                    "before earliest retrievable fill", None, "no_data", "flat",
@@ -208,6 +266,9 @@ def monthly_buckets(fills: Iterable[Fill], funding: Iterable[FundingEvent], cove
         if b["trades"] == 0 and b["fills"] > 0:
             notes.append("traded but no round trip closed: win rate N/A")
         sign = "positive" if net > 0 else "negative" if net < 0 else "flat"
-        out.append(MonthBucket(m, status, b["fills"], b["trades"], b["wins"], wr, b["pnl"], b["fees"],
-                               b["funding"], net, eq.v_start, eq.denominator, eq.flows_net, eq.status, eq.reason, imp, istat, sign, notes))
+        bucket = MonthBucket(m, status, b["fills"], b["trades"], b["wins"], wr, b["pnl"], b["fees"],
+                             b["funding"], net, eq.v_start, eq.denominator, eq.flows_net, eq.status,
+                             eq.reason, imp, istat, sign, notes)
+        _month_end_unrealised(bucket, fills, m, marks, latest_marks, now_ms, ucfg)
+        out.append(bucket)
     return out

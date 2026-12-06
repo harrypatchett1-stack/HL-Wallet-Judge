@@ -32,18 +32,26 @@ def _pct(x):
 def print_wallet(r):
     print(f"\nWallet {r['wallet']}  flags: {', '.join(r['flags']) or 'none'}")
     hdr = (f"{'month':8} {'data':9} {'fills':>6} {'trades':>6} {'win%':>6} {'net P&L $':>14} "
-           f"{'impact %':>9} {'impact status':18} {'equity status':16} notes")
+           f"{'impact %':>9} {'impact status':18} {'unrealised $':>13} {'expo/eq':>7} notes")
     print(hdr)
     print("-" * len(hdr))
     for m in r["months"]:
         imp = "—" if m["impact_pct"] is None else f"{m['impact_pct']:+.2f}"
         notes = "; ".join(m["notes"] + ([m["equity_reason"]] if m["equity_reason"] else []))
+        if m["unrealised_warning"]:
+            notes = "!! " + m["unrealised_warning"] + ("; " + notes if notes else "")
+        upnl = "—" if m["unrealised_pnl"] is None else _money(m["unrealised_pnl"])
+        ex = "—" if m["exposure_to_equity"] is None else f"{m['exposure_to_equity']:.1f}x"
         print(f"{m['month']:8} {m['data_status']:9} {m['fills']:>6} {m['trades']:>6} {_pct(m['win_rate']):>6} "
-              f"{_money(m['net_pnl']):>14} {imp:>9} {m['impact_status']:18} {m['equity_status']:16} {notes}")
+              f"{_money(m['net_pnl']):>14} {imp:>9} {m['impact_status']:18} {upnl:>13} {ex:>7} {notes}")
     s = r["impact_summary"]
     print(f"active months {s['active_months']}, with Impact % {s['months_with_impact_pct']}, "
           f"total net P&L ${_money(s['total_net_pnl_usd'])}")
-    print("repeatability / velocity / early edge: pending approval of definitions")
+    rp = r["repeatability"]
+    print(f"repeatability (screening filter): {rp['label'].upper()} from {rp['calculable_months']} calculable "
+          f"month(s) ({rp['approximate_months']} approximate). {rp['reason']}")
+    print(f"  {rp['disclaimer']}")
+    print("velocity / early edge: pending approval of definitions")
     c = r["copyability"]
     if c:
         cs = c["summary"]
@@ -108,12 +116,12 @@ def main(argv=None):
         return 0
     # "rank" is a side-by-side table only. No combined score and no sort by a blended metric
     # until Harry approves one. Listed in the order wallets were added.
-    print(f"{'wallet':44} {'active mo':>9} {'mo w/ %':>7} {'net P&L $':>16} {'copyable':>9}  flags")
+    print(f"{'wallet':44} {'active mo':>9} {'mo w/ %':>7} {'net P&L $':>16} {'repeatability':>18} {'copyable':>9}  flags")
     for r in reports:
         s, c = r["impact_summary"], r["copyability"]
         cp = "—" if not c or c["summary"]["copyable_pct"] is None else f"{c['summary']['copyable_pct'] * 100:.0f}%"
         print(f"{r['wallet']:44} {s['active_months']:>9} {s['months_with_impact_pct']:>7} "
-              f"{_money(s['total_net_pnl_usd']):>16} {cp:>9}  {','.join(r['flags'])}")
+              f"{_money(s['total_net_pnl_usd']):>16} {r['repeatability']['label']:>18} {cp:>9}  {','.join(r['flags'])}")
     return 0
 
 

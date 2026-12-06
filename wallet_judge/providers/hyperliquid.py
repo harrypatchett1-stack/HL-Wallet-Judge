@@ -8,7 +8,7 @@ import urllib.request
 from collections import deque
 from typing import Callable, Optional
 
-from ..models import AssetMeta, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
+from ..models import AssetMeta, Candle, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
 from .base import DataProvider
 
 INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -222,3 +222,13 @@ class HyperliquidProvider(DataProvider):
         return {a["name"]: AssetMeta(a["name"], int(a.get("szDecimals", 0)), int(a.get("maxLeverage", 1)),
                                      bool(a.get("isDelisted", False)))
                 for a in meta.get("universe", [])}
+
+    def candles(self, coin, interval, start_ms, end_ms):
+        """Note: Hyperliquid serves only the most recent 5000 candles per coin and interval."""
+        rows = self.post({"type": "candleSnapshot",
+                          "req": {"coin": coin, "interval": interval, "startTime": start_ms, "endTime": end_ms}}) or []
+        return [Candle(coin, interval, int(r["t"]), int(r["T"]), _f(r["o"]), _f(r["h"]), _f(r["l"]),
+                       _f(r["c"]), _f(r.get("v"))) for r in rows]
+
+    def mids(self):
+        return {k: _f(v) for k, v in (self.post({"type": "allMids"}) or {}).items()}

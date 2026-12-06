@@ -162,3 +162,42 @@ def build_round_trips(fills: Iterable[Fill], perp_only: bool = True) -> list[Rou
         if cur is not None:
             out.append(cur)
     return sorted(out, key=lambda r: (r.close_ms or r.open_ms, r.coin))
+
+
+# ---- Open positions at a point in time (for month-end unrealised P&L) ------------------------
+
+@dataclass
+class OpenPosition:
+    coin: str
+    size: float                  # signed
+    avg_entry: float | None      # None when the position was opened before our data starts
+
+
+def positions_at(fills: Iterable[Fill], t_ms: int, perp_only: bool = True) -> dict[str, OpenPosition]:
+    """Position per coin after all fills strictly before t_ms, with average entry price.
+    Entry is tracked from flat; adds re-average, reductions keep it, flips restart at the fill price."""
+    state: dict[str, OpenPosition] = {}
+    for f in sorted(fills, key=lambda x: (x.time_ms, x.tid)):
+        if f.time_ms >= t_ms:
+            break
+        if perp_only and not f.is_perp:
+            continue
+        start = f.start_position
+        end = start + f.signed_delta
+        cur = state.get(f.coin)
+        if _is_zero(start, f.sz):
+            entry = f.px
+        elif cur is None or not _is_zero(cur.size - start, max(abs(start), f.sz)):
+            entry = None                                   # opened before data / gap in data
+        else:
+            entry = cur.avg_entry
+        if _is_zero(end, f.sz):
+            state[f.coin] = OpenPosition(f.coin, 0.0, None)
+            continue
+        if not _is_zero(start, f.sz) and (start > 0) != (end > 0):
+            state[f.coin] = OpenPosition(f.coin, end, f.px)  # flip: new position at fill price
+            continue
+        if abs(end) > abs(start) and entry is not None:      # adding
+            entry = (entry * abs(start) + f.px * (abs(end) - abs(start))) / abs(end)
+        state[f.coin] = OpenPosition(f.coin, end, entry)
+    return {c: p for c, p in state.items() if not _is_zero(p.size, 1.0)}

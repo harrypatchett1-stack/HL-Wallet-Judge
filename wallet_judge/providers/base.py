@@ -4,7 +4,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Optional
 
-from ..models import AssetMeta, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
+from ..models import AssetMeta, Candle, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
 
 
 class DataProvider(ABC):
@@ -27,3 +27,9 @@ class DataProvider(ABC):
 
     @abstractmethod
     def assets(self) -> dict[str, AssetMeta]: ...
+
+    @abstractmethod
+    def candles(self, coin: str, interval: str, start_ms: int, end_ms: int) -> list[Candle]: ...
+
+    @abstractmethod
+    def mids(self) -> dict[str, float]: ...

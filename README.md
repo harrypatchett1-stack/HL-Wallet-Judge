@@ -2,8 +2,8 @@
 
 Ranks Hyperliquid wallets on separate dimensions, never blended into one score:
 
-1. **Monthly Impact (%)**: monthly net P&L ÷ wallet equity (Modified Dietz denominator, *pending approval*)
-2. **Consistency** of Impact across active months (repeatability labels, *pending approval*)
+1. **Monthly Impact (%)**: monthly realised net P&L ÷ perp equity (Modified Dietz), with month-end unrealised P&L and exposure shown as a warning beside it
+2. **Consistency** of Impact across calculable months (repeatability: a screening filter on historical results, not a prediction)
 3. **Copyability** at the same % of equity as the source wallet, with your dated equity and a $10 minimum
 4. **Market velocity** (*pending approval*)
 5. **Early-entry edge** (*pending approval*)
@@ -46,7 +46,14 @@ Live calls need a machine that can reach `api.hyperliquid.xyz` (your Mac).
 - **Impact %** = Net P&L ÷ (V_start + Σ wᵢ·Fᵢ) × 100, perp account only. V_start must be an observed
   account value within 6h of month start; flows come from `userNonFundingLedgerUpdates`. Unavailable when
   equity can't be observed, a flow type is unknown, or flows exceed 50% of V_start; "approximate" above 10%.
-  **Currently reported as `pending_approval`** (`EquityConfig.approved = False`).
+  Account-value sampling frequency is **not verified**; months that fail the rules show dollars only.
+- **Unrealised P&L (warning, not in Impact)**: month-end open positions × daily close at the boundary (current
+  month: live mid) minus average entry. Warns when the unrealised loss ≥ 5% of the month's equity base, or
+  ≥ that month's positive net P&L, or when it can't be computed (entry before data, no mark price).
+- **Repeatability** (screening filter): over months with calculable Impact % and ≥1 fill. First match wins:
+  insufficient (<6 months) → negative (median ≤ 0 and total ≤ 0) → one_month_driven (best month > 50% of
+  positive months, or mean without best ≤ 0) → volatile (worst month loses more than the median positive month
+  gains) → sustained (≥ 0.67 positive, median > 0, mean without best > 0) → mixed.
 - Months with no fills: Impact N/A. Months before the earliest retrievable fill (10k-fill cap): `no_data`.
 - **Copy sizing** (default `same_pct_equity`): pct = source entry notional ÷ source account value at that
   time; copy = pct × your equity snapshot. Below $10 → not copyable, never rounded up. Source equity graded

@@ -80,3 +80,16 @@ class Coverage:
     count: int
     truncated: bool
     notes: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Candle:
+    coin: str
+    interval: str
+    open_ms: int
+    close_ms: int
+    o: float
+    h: float
+    l: float
+    c: float
+    v: float

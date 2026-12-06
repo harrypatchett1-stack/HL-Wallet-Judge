@@ -4,6 +4,10 @@ from __future__ import annotations
 import time
 
 from .models import Coverage
+from .scoring.impact import month_bounds, month_key, months_between
+from .trades import positions_at
+
+DAY_MS = 86_400_000
 from .providers.base import DataProvider
 from .store import Store
 
@@ -43,5 +47,33 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
         ecov.notes.append(f"live snapshot failed: {e}")
     store.put_coverage(ecov, now_ms)
 
-    return {"wallet": wallet, "new_fills": len(fills), "total_fills": len(all_fills),
+    marks = fetch_month_end_marks(provider, store, all_fills, now_ms)
+
+    return {"month_end_marks": marks, "wallet": wallet, "new_fills": len(fills), "total_fills": len(all_fills),
             "truncated": merged.truncated, "funding": len(funding), "ledger": len(ledger), "equity_points": len(eq)}
+
+
+def fetch_month_end_marks(provider: DataProvider, store: Store, fills, now_ms: int) -> int:
+    """Daily close at each month end for every coin the wallet held then, plus current mids."""
+    if not fills:
+        return 0
+    have = store.marks()
+    need: dict[str, list[int]] = {}
+    for m in months_between(month_key(fills[0].time_ms), month_key(now_ms)):
+        _, hi = month_bounds(m)
+        if hi > now_ms:
+            continue
+        for coin in positions_at(fills, hi):
+            if (coin, hi) not in have:
+                need.setdefault(coin, []).append(hi)
+    rows = []
+    for coin, ends in need.items():
+        cs = provider.candles(coin, "1d", min(ends) - DAY_MS, max(ends))
+        by_close = {c.open_ms + DAY_MS: c.c for c in cs}     # daily candle closing at the boundary
+        rows += [(coin, t, by_close[t], "1d_close") for t in ends if t in by_close]
+    try:
+        rows += [(c, now_ms, px, "allMids") for c, px in provider.mids().items()]
+    except Exception:  # noqa: BLE001 - current marks are best-effort
+        pass
+    store.put_marks(rows)
+    return len(rows)
