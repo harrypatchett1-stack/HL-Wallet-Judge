@@ -77,3 +77,25 @@ def fetch_month_end_marks(provider: DataProvider, store: Store, fills, now_ms: i
         pass
     store.put_marks(rows)
     return len(rows)
+
+
+def ingest_candles(provider: DataProvider, store: Store, interval: str = "4h", days: int = 372,
+                   now_ms: int | None = None, coins: list[str] | None = None, log=print) -> int:
+    """Backfill/refresh candles for every perp (delisted included: they were 'available at that time').
+    Incremental after the first run. Hyperliquid serves only the latest 5000 candles per coin+interval."""
+    now_ms = now_ms or int(time.time() * 1000)
+    coins = coins or sorted(provider.assets())
+    total = 0
+    for i, coin in enumerate(coins):
+        last = store.last_candle_ms(coin, interval)
+        start = last if last else now_ms - days * DAY_MS
+        try:
+            cs = provider.candles(coin, interval, start, now_ms)
+        except Exception as e:  # noqa: BLE001 - one bad coin must not stop the backfill
+            log(f"{coin}: candles failed: {e}")
+            continue
+        store.put_candles(cs)
+        total += len(cs)
+        if log and (i + 1) % 25 == 0:
+            log(f"{i + 1}/{len(coins)} coins, {total} candles")
+    return total

@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import asdict
 from typing import Optional
 
-from .models import Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
+from .models import Candle, Coverage, EquityPoint, Fill, FundingEvent, LedgerEvent
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS fills (wallet TEXT, tid INTEGER, oid INTEGER, time_ms INTEGER, data TEXT,
@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS coverage (wallet TEXT, kind TEXT, data TEXT, fetched_
     PRIMARY KEY (wallet, kind));
 CREATE TABLE IF NOT EXISTS my_equity (time_ms INTEGER PRIMARY KEY, value REAL, note TEXT);
 CREATE TABLE IF NOT EXISTS marks (coin TEXT, time_ms INTEGER, px REAL, source TEXT, PRIMARY KEY (coin, time_ms));
+CREATE TABLE IF NOT EXISTS candles (coin TEXT, interval TEXT, open_ms INTEGER, close_ms INTEGER,
+    o REAL, h REAL, l REAL, c REAL, v REAL, PRIMARY KEY (coin, interval, open_ms));
 CREATE TABLE IF NOT EXISTS wallets (wallet TEXT PRIMARY KEY, label TEXT, added_ms INTEGER);
 """
 
@@ -113,3 +115,19 @@ class Store:
         for c, t, px in self.db.execute("SELECT coin, time_ms, px FROM marks WHERE source='allMids' ORDER BY time_ms"):
             out[c] = (t, px)
         return out
+
+    def put_candles(self, cs: list[Candle]):
+        self.db.executemany("INSERT OR REPLACE INTO candles VALUES (?,?,?,?,?,?,?,?,?)",
+                            [(c.coin, c.interval, c.open_ms, c.close_ms, c.o, c.h, c.l, c.c, c.v) for c in cs])
+        self.db.commit()
+
+    def candles(self, interval: str) -> dict[str, list[Candle]]:
+        out: dict[str, list[Candle]] = {}
+        for row in self.db.execute("SELECT coin, interval, open_ms, close_ms, o, h, l, c, v FROM candles "
+                                   "WHERE interval=? ORDER BY coin, open_ms", (interval,)):
+            out.setdefault(row[0], []).append(Candle(*row))
+        return out
+
+    def last_candle_ms(self, coin: str, interval: str):
+        return self.db.execute("SELECT MAX(open_ms) FROM candles WHERE coin=? AND interval=?",
+                               (coin, interval)).fetchone()[0]

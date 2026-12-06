@@ -5,7 +5,7 @@ Ranks Hyperliquid wallets on separate dimensions, never blended into one score:
 1. **Monthly Impact (%)**: monthly realised net P&L ÷ perp equity (Modified Dietz), with month-end unrealised P&L and exposure shown as a warning beside it
 2. **Consistency** of Impact across calculable months (repeatability: a screening filter on historical results, not a prediction)
 3. **Copyability** at the same % of equity as the source wallet, with your dated equity and a $10 minimum
-4. **Market velocity** (*pending approval*)
+4. **Market velocity**: how fast the traded assets move (4h candles, percentile vs all perps)
 5. **Early-entry edge** (*pending approval*)
 
 Data comes only from the Hyperliquid public Info API in v1. Providers sit behind
@@ -31,7 +31,10 @@ python3 -m wallet_judge.cli wallet 0xWALLET1                 # your equity at ea
 python3 -m wallet_judge.cli wallet 0xWALLET1 --mode today    # your latest equity for every trade
 python3 -m wallet_judge.cli --json wallet 0xWALLET1
 
-# 4. Side-by-side table of all ingested wallets (no combined score)
+# 4. Backfill 4h candles for every perp (velocity; ~12 min first time, incremental after)
+python3 -m wallet_judge.cli candles
+
+# 5. Side-by-side table of all ingested wallets (no combined score)
 python3 -m wallet_judge.cli compare
 ```
 
@@ -58,6 +61,12 @@ Live calls need a machine that can reach `api.hyperliquid.xyz` (your Mac).
 - **Copy sizing** (default `same_pct_equity`): pct = source entry notional ÷ source account value at that
   time; copy = pct × your equity snapshot. Below $10 → not copyable, never rounded up. Source equity graded
   `ok` (point ≤1h old, no flows in between), `stale` (≤24h, or flows in between), `unavailable` (no size).
+
+- **Velocity**: 4h bar move = |ln(close/prev close)| (absolute, so sharp drops count). Asset velocity = mean of
+  the 42 completed bars (7 days) before an entry, ranked as a percentile against every perp with data at that
+  bar (min 10). Wallet = notional-weighted mean percentile over the last 12 months (and per month).
+  High ≥ 70, Medium 40–70, Low < 40; Insufficient if < 80% of entries have data.
+- **Early edge**: definition under review; not implemented.
 
 ## Tests
 

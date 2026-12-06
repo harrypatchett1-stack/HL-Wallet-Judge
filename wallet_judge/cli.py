@@ -15,7 +15,8 @@ import time
 from datetime import datetime, timezone
 
 from .copying.sizing import MyEquitySnapshots, SizingConfig
-from .ingest import ingest_wallet
+from .ingest import ingest_candles, ingest_wallet
+from .scoring.velocity import VelocityIndex
 from .providers.hyperliquid import HyperliquidProvider
 from .report import wallet_report
 from .store import Store
@@ -51,7 +52,16 @@ def print_wallet(r):
     print(f"repeatability (screening filter): {rp['label'].upper()} from {rp['calculable_months']} calculable "
           f"month(s) ({rp['approximate_months']} approximate). {rp['reason']}")
     print(f"  {rp['disclaimer']}")
-    print("velocity / early edge: pending approval of definitions")
+    v = r["velocity"]
+    if isinstance(v, dict):
+        wp = "N/A" if v["wallet_percentile"] is None else f"{v['wallet_percentile']:.0f}th pct"
+        cov = "N/A" if v["coverage"] is None else f"{v['coverage']:.0%}"
+        print(f"velocity (12m): {v['label'].upper()} ({wp}; {v['entries_with_data']}/{v['entries']} entries "
+              f"with data, coverage {cov})")
+        print(f"  definition: {v['definition']}")
+    else:
+        print(f"velocity: {v}")
+    print("early edge: pending approval of definition")
     c = r["copyability"]
     if c:
         cs = c["summary"]
@@ -76,6 +86,8 @@ def main(argv=None):
     eq.add_argument("--at", help="UTC time of the snapshot, ISO format (default now)")
     sub.add_parser("ingest").add_argument("wallets", nargs="+")
     sub.add_parser("wallet").add_argument("wallet")
+    cp = sub.add_parser("candles", help="backfill/refresh 4h candles for all perps (velocity)")
+    cp.add_argument("--days", type=int, default=372)
     sub.add_parser("compare")
     a = p.parse_args(argv)
 
@@ -88,6 +100,11 @@ def main(argv=None):
         for w in a.wallets:
             res = ingest_wallet(provider, store, w, now_ms)
             print(json.dumps(res))
+        return 0
+
+    if a.cmd == "candles":
+        n = ingest_candles(provider, store, "4h", a.days, now_ms, log=lambda m: print(m, file=sys.stderr))
+        print(f"stored {n} candles")
         return 0
 
     if a.cmd == "equity":
@@ -105,7 +122,9 @@ def main(argv=None):
         print("No equity snapshots: copyability skipped. Add one with: equity add <usd>", file=sys.stderr)
     assets = provider.assets() if my_eq.snaps else {}
     wallets = [a.wallet.lower()] if a.cmd == "wallet" else store.wallets()
-    reports = [wallet_report(store, w, my_eq, assets, cfg, now_ms) for w in wallets]
+    c4h = store.candles("4h")
+    vindex = VelocityIndex(c4h) if c4h else None
+    reports = [wallet_report(store, w, my_eq, assets, cfg, now_ms, velocity_index=vindex) for w in wallets]
 
     if a.json:
         json.dump(reports if a.cmd == "compare" else reports[0], sys.stdout, indent=2, default=str)
@@ -116,12 +135,13 @@ def main(argv=None):
         return 0
     # "rank" is a side-by-side table only. No combined score and no sort by a blended metric
     # until Harry approves one. Listed in the order wallets were added.
-    print(f"{'wallet':44} {'active mo':>9} {'mo w/ %':>7} {'net P&L $':>16} {'repeatability':>18} {'copyable':>9}  flags")
+    print(f"{'wallet':44} {'active mo':>9} {'mo w/ %':>7} {'net P&L $':>16} {'repeatability':>18} {'velocity':>12} {'copyable':>9}  flags")
     for r in reports:
         s, c = r["impact_summary"], r["copyability"]
+        vl = r["velocity"]["label"] if isinstance(r["velocity"], dict) else "no data"
         cp = "—" if not c or c["summary"]["copyable_pct"] is None else f"{c['summary']['copyable_pct'] * 100:.0f}%"
         print(f"{r['wallet']:44} {s['active_months']:>9} {s['months_with_impact_pct']:>7} "
-              f"{_money(s['total_net_pnl_usd']):>16} {r['repeatability']['label']:>18} {cp:>9}  {','.join(r['flags'])}")
+              f"{_money(s['total_net_pnl_usd']):>16} {r['repeatability']['label']:>18} {vl:>12} {cp:>9}  {','.join(r['flags'])}")
     return 0
 
 
