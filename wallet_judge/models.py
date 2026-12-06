@@ -25,7 +25,8 @@ class Fill:
     @property
     def is_perp(self) -> bool:
         # Spot fills use "@<index>" or "BASE/QUOTE" coin names.
-        return not (self.coin.startswith("@") or "/" in self.coin)
+        # "#<n>" = outcome/prediction markets, not perps.
+        return not (self.coin.startswith("@") or self.coin.startswith("#") or "/" in self.coin)
 
     @property
     def notional(self) -> float:

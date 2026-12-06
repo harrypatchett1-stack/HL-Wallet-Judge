@@ -80,6 +80,10 @@ class ImpactFormula(unittest.TestCase):
         self.assertEqual(classify_perp_flow(W, {"type": "internalTransfer", "usdc": "5", "user": "0xother", "destination": W}), 5)
         self.assertEqual(classify_perp_flow(W, {"type": "spotTransfer", "usdcValue": "5"}), 0.0)
         self.assertIsNone(classify_perp_flow(W, {"type": "vaultDeposit", "vault": "0x1", "usdc": "5"}))
+        self.assertEqual(classify_perp_flow(W, {"type": "send", "user": W, "destination": "0xother",
+                                                "token": "USDC", "amount": "7", "usdcValue": "7"}), -7)
+        self.assertIsNone(classify_perp_flow(W, {"type": "send", "user": W, "destination": W,
+                                                 "token": "USDC", "amount": "7", "usdcValue": "7"}))
 
 
 class RoundTrips(unittest.TestCase):
@@ -115,7 +119,7 @@ class RoundTrips(unittest.TestCase):
         self.assertFalse(rts[1].is_closed)
 
     def test_spot_excluded(self):
-        fs = [fill("2026-01-02", "B", 1, 1, 0, coin="@107")]
+        fs = [fill("2026-01-02", "B", 1, 1, 0, coin="@107"), fill("2026-01-02", "B", 1, 1, 0, coin="#6740")]
         self.assertEqual(build_round_trips(fs), [])
 
 

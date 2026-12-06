@@ -169,11 +169,11 @@ def _month_end_unrealised(b: "MonthBucket", fills, month: str, marks: dict, late
     for coin, p in pos.items():
         px = latest_marks.get(coin, (None, None))[1] if in_progress else marks.get((coin, hi))
         if px is None:
-            missing.append(f"{coin}: no mark price")
+            missing.append((coin, "no mark price"))
             continue
         expo += abs(p.size) * px
         if p.avg_entry is None:
-            missing.append(f"{coin}: entry before data start")
+            missing.append((coin, "entry before data start"))
             continue
         upnl += p.size * (px - p.avg_entry)
     b.open_exposure = expo if len(missing) < len(pos) or expo else None
@@ -190,7 +190,10 @@ def _month_end_unrealised(b: "MonthBucket", fills, month: str, marks: dict, late
         if ucfg.loss_vs_net_pnl and b.net_pnl > 0 and loss >= b.net_pnl:
             warn.append(f"unrealised loss {loss:,.2f} wipes out the month's net P&L {b.net_pnl:,.2f}")
     if missing:
-        warn.append("unrealised P&L incomplete (" + "; ".join(missing) + ")")
+        why = sorted({r for _, r in missing})
+        shown = ", ".join(c for c, _ in missing[:5])
+        warn.append(f"unrealised P&L incomplete: {len(missing)} of {len(pos)} open positions ({'; '.join(why)}: "
+                    f"{shown}{'…' if len(missing) > 5 else ''})")
     b.unrealised_warning = "; ".join(warn)
 
 

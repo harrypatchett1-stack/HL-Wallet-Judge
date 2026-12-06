@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import traceback
 import sys
 import time
 from datetime import datetime, timezone
@@ -96,6 +97,8 @@ def main(argv=None):
     eq.add_argument("--at", help="UTC time of the snapshot, ISO format (default now)")
     sub.add_parser("ingest").add_argument("wallets", nargs="+")
     sub.add_parser("wallet").add_argument("wallet")
+    sub.add_parser("diagnose", help="data-quality stats: equity sampling, ledger types, coverage").add_argument(
+        "wallet", nargs="?")
     cp = sub.add_parser("candles", help="backfill/refresh 4h candles for all perps (velocity)")
     cp.add_argument("--days", type=int, default=372)
     sub.add_parser("compare")
@@ -107,9 +110,20 @@ def main(argv=None):
     cfg = SizingConfig(min_trade_usd=a.min_trade)
 
     if a.cmd == "ingest":
+        failed = 0
         for w in a.wallets:
-            res = ingest_wallet(provider, store, w, now_ms)
-            print(json.dumps(res))
+            try:
+                res = ingest_wallet(provider, store, w, now_ms)
+                print(json.dumps(res))
+            except Exception:  # noqa: BLE001 - keep going; report at the end
+                failed += 1
+                print(f"INGEST FAILED for {w}:", file=sys.stderr)
+                traceback.print_exc()
+        return 1 if failed else 0
+
+    if a.cmd == "diagnose":
+        from .diagnose import diagnose
+        diagnose(store, a.wallet.lower() if a.wallet else None)
         return 0
 
     if a.cmd == "candles":

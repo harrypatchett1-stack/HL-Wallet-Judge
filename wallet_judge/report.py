@@ -26,6 +26,9 @@ def wallet_report(store: Store, wallet: str, my_equity: MyEquitySnapshots,
         flags.append("TRUNCATED_HISTORY")
     if not fills:
         flags.append("NO_FILLS")
+    recon = next((n for n in cov.notes if n.startswith("positions reconciliation")), None)
+    if recon and not recon.startswith("positions reconciliation: 0 "):
+        flags.append("POSITIONS_DONT_RECONCILE")
     if months and months[-1].unrealised_warning:
         flags.append("UNREALISED_WARNING_LATEST_MONTH: " + months[-1].unrealised_warning)
 

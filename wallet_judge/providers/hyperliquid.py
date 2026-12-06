@@ -81,6 +81,18 @@ def classify_perp_flow(wallet: str, d: dict) -> Optional[float]:
     w = wallet.lower()
     if t in SPOT_ONLY_LEDGER or t in NOT_A_FLOW:
         return 0.0
+    if t == "send":
+        # Generalised transfer. Only USDC between different addresses is classified; a self-send moves
+        # funds between this wallet's own dexes/accounts and can't be attributed without more data.
+        dest, src = str(d.get("destination", "")).lower(), str(d.get("user", "")).lower()
+        val = d.get("usdcValue", d.get("amount"))
+        if val is None or dest == src or d.get("token", "USDC") != "USDC":
+            return None
+        if dest == w:
+            return abs(_f(val))
+        if src == w:
+            return -abs(_f(val))
+        return None
     if "usdc" not in d:
         return None
     amt = abs(_f(d["usdc"]))
@@ -217,11 +229,26 @@ class HyperliquidProvider(DataProvider):
         perp = _f(st["marginSummary"]["accountValue"])
         return EquityPoint(wallet, int(st.get("time", time.time() * 1000)), perp, "snapshot")
 
+    def perp_dexes(self) -> list[str]:
+        """'' = the main perp dex; others are HIP-3 builder-deployed dexes (coins like 'xyz:SILVER')."""
+        try:
+            rows = self.post({"type": "perpDexs"}) or []
+        except Exception:  # noqa: BLE001
+            return [""]
+        return [""] + [r["name"] for r in rows if isinstance(r, dict) and r.get("name")]
+
     def assets(self):
-        meta = self.post({"type": "meta"})
-        return {a["name"]: AssetMeta(a["name"], int(a.get("szDecimals", 0)), int(a.get("maxLeverage", 1)),
-                                     bool(a.get("isDelisted", False)))
-                for a in meta.get("universe", [])}
+        out = {}
+        for dex in self.perp_dexes():
+            try:
+                meta = self.post({"type": "meta", "dex": dex} if dex else {"type": "meta"})
+            except Exception:  # noqa: BLE001 - one dex failing must not hide the others
+                continue
+            for a in meta.get("universe", []):
+                name = a["name"] if (not dex or ":" in a["name"]) else f"{dex}:{a['name']}"
+                out[name] = AssetMeta(name, int(a.get("szDecimals", 0)), int(a.get("maxLeverage", 1)),
+                                      bool(a.get("isDelisted", False)))
+        return out
 
     def candles(self, coin, interval, start_ms, end_ms):
         """Note: Hyperliquid serves only the most recent 5000 candles per coin and interval."""
@@ -231,4 +258,32 @@ class HyperliquidProvider(DataProvider):
                        _f(r["c"]), _f(r.get("v"))) for r in rows]
 
     def mids(self):
-        return {k: _f(v) for k, v in (self.post({"type": "allMids"}) or {}).items()}
+        out = {}
+        for dex in self.perp_dexes():
+            try:
+                rows = self.post({"type": "allMids", "dex": dex} if dex else {"type": "allMids"}) or {}
+            except Exception:  # noqa: BLE001
+                continue
+            for k, v in rows.items():
+                out[k if (not dex or ":" in k) else f"{dex}:{k}"] = _f(v)
+        return out
+
+    def open_positions(self, wallet):
+        """Live signed position size per coin, across the main dex and HIP-3 dexes."""
+        out = {}
+        for dex in self.perp_dexes():
+            body = {"type": "clearinghouseState", "user": wallet}
+            if dex:
+                body["dex"] = dex
+            try:
+                st = self.post(body) or {}
+            except Exception:  # noqa: BLE001
+                continue
+            for ap in st.get("assetPositions", []):
+                p = ap.get("position", {})
+                coin = p.get("coin", "")
+                if dex and ":" not in coin:
+                    coin = f"{dex}:{coin}"
+                if _f(p.get("szi")):
+                    out[coin] = _f(p.get("szi"))
+        return out

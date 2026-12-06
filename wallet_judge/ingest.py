@@ -1,6 +1,7 @@
 """Pull provider data into the store. Incremental for fills and funding."""
 from __future__ import annotations
 
+import sys
 import time
 
 from .models import Coverage
@@ -29,6 +30,22 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
                       (prev.notes if prev and prev.truncated else []) + cov.notes)
     store.put_coverage(merged, now_ms)
 
+    # Reconcile positions rebuilt from fills against the live account. A mismatch means fills are
+    # missing (truncation, transfers, settlements) and month-end unrealised P&L can't be trusted.
+    try:
+        live = provider.open_positions(wallet)
+        derived = {c: p.size for c, p in positions_at(all_fills, now_ms + 1).items()}
+        bad = sorted(c for c in set(live) | set(derived)
+                     if abs(live.get(c, 0.0) - derived.get(c, 0.0)) > 1e-6 * max(1.0, abs(live.get(c, 0.0))))
+        merged.notes = [n for n in merged.notes if not n.startswith("positions reconciliation")]
+        merged.notes.append(f"positions reconciliation: {len(bad)} mismatched of {len(set(live) | set(derived))}"
+                            + (f" ({', '.join(bad[:15])}{'…' if len(bad) > 15 else ''})" if bad else ""))
+        store.put_coverage(merged, now_ms)
+    except NotImplementedError:
+        pass
+    except Exception as e:  # noqa: BLE001
+        print(f"  positions reconciliation failed: {e}", file=sys.stderr)
+
     fsince = store.last_time("funding", wallet) or 0
     funding, fcov = provider.funding(wallet, start_ms=fsince)
     store.put_funding(funding)
@@ -47,12 +64,17 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
         ecov.notes.append(f"live snapshot failed: {e}")
     store.put_coverage(ecov, now_ms)
 
-    marks = fetch_month_end_marks(provider, store, all_fills, now_ms)
+    try:
+        marks = fetch_month_end_marks(provider, store, all_fills, now_ms)
+    except Exception as e:  # noqa: BLE001
+        print(f"  marks stage failed: {e}", file=sys.stderr)
+        marks = 0
     # Early edge: collect 5m candles for coins this wallet traded recently. Hyperliquid keeps ~17 days,
     # so running ingest regularly is what builds a longer 5m history.
     recent = sorted({f.coin for f in all_fills if f.is_perp and f.time_ms >= now_ms - 18 * DAY_MS})
     if recent:
-        ingest_candles(provider, store, "5m", 18, now_ms, coins=recent, log=None)
+        ingest_candles(provider, store, "5m", 18, now_ms, coins=recent,
+                       log=lambda m: print("  5m: " + m, file=sys.stderr))
 
     return {"month_end_marks": marks, "wallet": wallet, "new_fills": len(fills), "total_fills": len(all_fills),
             "truncated": merged.truncated, "funding": len(funding), "ledger": len(ledger), "equity_points": len(eq)}
@@ -71,17 +93,24 @@ def fetch_month_end_marks(provider: DataProvider, store: Store, fills, now_ms: i
         for coin in positions_at(fills, hi):
             if (coin, hi) not in have:
                 need.setdefault(coin, []).append(hi)
-    rows = []
+    n = 0
     for coin, ends in need.items():
-        cs = provider.candles(coin, "1d", min(ends) - DAY_MS, max(ends))
+        try:  # one coin failing (e.g. an unsupported market) must not lose the others
+            cs = provider.candles(coin, "1d", min(ends) - DAY_MS, max(ends))
+        except Exception as e:  # noqa: BLE001
+            print(f"  marks: {coin} candles failed: {e}", file=sys.stderr)
+            continue
         by_close = {c.open_ms + DAY_MS: c.c for c in cs}     # daily candle closing at the boundary
-        rows += [(coin, t, by_close[t], "1d_close") for t in ends if t in by_close]
+        rows = [(coin, t, by_close[t], "1d_close") for t in ends if t in by_close]
+        store.put_marks(rows)
+        n += len(rows)
     try:
-        rows += [(c, now_ms, px, "allMids") for c, px in provider.mids().items()]
-    except Exception:  # noqa: BLE001 - current marks are best-effort
-        pass
-    store.put_marks(rows)
-    return len(rows)
+        rows = [(c, now_ms, px, "allMids") for c, px in provider.mids().items()]
+        store.put_marks(rows)
+        n += len(rows)
+    except Exception as e:  # noqa: BLE001 - current marks are best-effort
+        print(f"  marks: allMids failed: {e}", file=sys.stderr)
+    return n
 
 
 def ingest_candles(provider: DataProvider, store: Store, interval: str = "4h", days: int = 372,
@@ -102,6 +131,6 @@ def ingest_candles(provider: DataProvider, store: Store, interval: str = "4h", d
             continue
         store.put_candles(cs)
         total += len(cs)
-        if log is not None and (i + 1) % 25 == 0:
+        if log is not None and (i + 1) % 25 == 0 and len(coins) > 25:
             log(f"{i + 1}/{len(coins)} coins, {total} candles")
     return total

@@ -33,3 +33,7 @@ class DataProvider(ABC):
 
     @abstractmethod
     def mids(self) -> dict[str, float]: ...
+
+    def open_positions(self, wallet: str) -> dict[str, float]:
+        """Live signed position per coin, for reconciliation. Optional for providers."""
+        raise NotImplementedError
