@@ -110,10 +110,12 @@ def compute_priority(summary: dict, tier1: Optional[dict], profile: str, seeds: 
             add = min(m / 6.0, 3.0); score += add; why.append(f"{m} active month(s) in the exchange P&L series (proxy)")
         if tier1.get("evidence_level") == "adequate":
             score += 2; why.append("adequate longevity evidence (proxy)")
-    elif tier1 and tier1.get("may_include_vault_pnl"):
-        why.append("longevity proxy not credited: may include vault P&L")
+        # Fix 2026-12-07: this check lived in the leader branch below, where `m` is never assigned, and
+        # crashed the whole run for any leader whose proxy series showed a drawdown (10 of 23 did).
         if (tier1.get("drawdown_now_usd") or 0) > 0 and m >= 6:
             why.append("currently in a drawdown with a long record - review, don't skip")
+    elif tier1 and tier1.get("may_include_vault_pnl"):
+        why.append("longevity proxy not credited: may include vault P&L")
     if profile == "market-maker-like":
         score -= 3; why.append("market-maker-like activity: deprioritised, not excluded")
     return round(score, 2), why

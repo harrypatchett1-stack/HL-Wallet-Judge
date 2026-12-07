@@ -119,6 +119,30 @@ class Tier1ByRole(unittest.TestCase):
         vault_prio = self.store.candidate(VAULT2).priority
         self.assertGreater(vault_prio, c.priority)                                                  # the bonus sits on the vault
 
+    def test_leader_with_a_current_drawdown_does_not_crash_priority(self):
+        """Regression (2026-12-07): the drawdown check referenced `m` inside the leader branch where it
+        is never assigned -> UnboundLocalError aborted the whole pipeline run for 10 of 23 leaders."""
+        from wallet_judge.discovery.metrics import TIER1
+        t1 = {"basis": TIER1, "scope": "personal", "may_include_vault_pnl": True, "months_active": 12,
+              "evidence_level": "adequate", "drawdown_now_usd": 5_000.0}
+        score, why = pl.compute_priority({"sources": ["vault"], "distinct_coins": 2, "distinct_days": 1}, t1, "", set(),
+                                         frozenset({ROLE_LEADER}))
+        self.assertNotIn("adequate longevity evidence", " ".join(why))        # still not credited
+        self.assertIn("may include vault P&L", " ".join(why))
+        self.assertNotIn("drawdown", " ".join(why))                             # no personal-record remark for a leader
+        # and the same metrics on a plain wallet still produce the drawdown remark
+        t1w = dict(t1, may_include_vault_pnl=False)
+        _, why_w = pl.compute_priority({"sources": [], "distinct_coins": 2, "distinct_days": 1}, t1w, "", set(), frozenset({ROLE_WALLET}))
+        self.assertIn("currently in a drawdown with a long record", " ".join(why_w))
+
+    def test_refresh_tier0_survives_drawdown_leaders_end_to_end(self):
+        import json as _json
+        self.store.put_tier1(LEADER, {}, {"basis": "tier1_weekly_pnl_proxy", "scope": "personal", "may_include_vault_pnl": True,
+                                          "months_active": 12, "evidence_level": "adequate", "drawdown_now_usd": 1.0}, 42.0, NOW)
+        n = pl.refresh_tier0(self.store, S, set(), NOW)          # used to raise UnboundLocalError here
+        self.assertGreaterEqual(n, 1)
+        self.assertIn("may include vault P&L", self.store.candidate(LEADER).priority_reasons)
+
     def test_plain_wallet_is_unaffected(self):
         seen(self.store, A[0]); pl.refresh_tier0(self.store, S, set(), NOW)
         pl.run_pipeline(self.store, S, VaultProvider(portfolios={A[0]: portfolio_payload(40)}), tier1_cap=20, tier2_cap=0, now_ms=NOW)
