@@ -8,45 +8,80 @@
 </head>
 <body>
 <header>
-  <h1>Wallet Finder <span class="muted">discover → evaluate → decide</span></h1>
+  <div>
+    <h1>Wallet Finder</h1>
+    <div class="muted small">Finds trading accounts on Hyperliquid from their public activity and checks how dependable their results look.</div>
+  </div>
   <nav>
-    <a href="#candidates" data-view="candidates">Candidates</a>
+    <a href="#manager" data-view="manager">Wallet Manager</a>
+    <a href="#candidates" data-view="candidates">Pool</a>
     <a href="#compare" data-view="compare">Compare</a>
     <a href="#runs" data-view="runs">Runs &amp; budget</a>
   </nav>
-  <div id="counts" class="guards"></div>
 </header>
 
 <main>
+  <section id="view-manager">
+    <div class="panel">
+      <div class="row between wrap">
+        <div><h2>Your equity</h2><div class="muted small">Everything under "equity fit" is sized against this amount. Saving adds a dated entry; earlier entries are kept.</div></div>
+        <form id="equity-form" class="row wrap">
+          <label>$ <input name="value" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 3000" required size="10"></label>
+          <button type="submit">Save</button>
+        </form>
+      </div>
+      <div id="equity-note" class="small"></div>
+    </div>
+    <div id="m-status" class="panel status"></div>
+    <h2>Recommended to follow <span id="m-rec-count" class="count"></span></h2>
+    <p class="muted small">Only wallets whose results meet the approved bar: at least 6 measured months with a <i>sustained</i> pattern. Ranked by median monthly Impact % (gain as a share of the money at work). Being recommended is about evidence; whether it fits your equity is shown separately on each row.</p>
+    <div id="m-recommended"></div>
+    <h2>Promising, not yet qualified <span id="m-prom-count" class="count"></span></h2>
+    <p class="muted small">Closest to the bar first. Each row says exactly what is missing and the earliest it could qualify.</p>
+    <div id="m-promising"></div>
+    <details class="section"><summary><h2>Pooled vaults — kept separate <span id="m-vault-count" class="count"></span></h2></summary>
+      <p class="muted small" id="m-vault-note"></p><div id="m-vaults"></div></details>
+    <details class="section"><summary><h2>Excluded <span id="m-exc-count" class="count"></span></h2></summary>
+      <p class="muted small">Wallets whose approved label rules them out, and older records that cannot be used.</p><div id="m-excluded"></div></details>
+    <details class="section"><summary><h2>You rejected <span id="m-rej-count" class="count"></span></h2></summary><div id="m-rejected"></div></details>
+    <h2>What is holding wallets back</h2>
+    <p class="muted small">Live counts from the stored evidence. "How it improves" tells you whether waiting helps, whether a fix is needed, or whether it needs your decision.</p>
+    <div id="m-bottlenecks" class="scroll"></div>
+  </section>
   <section id="view-candidates">
     <div class="row between wrap">
-      <h2>Candidates <span class="muted small">found from public activity · no leaderboard</span></h2>
-      <div class="row wrap">
-        <select id="f-status"><option value="">any status</option>
-          <option>new</option><option>tier1_pending</option><option>tier1_done</option><option>queued</option>
-          <option>evaluating</option><option>evaluated</option><option>no_perp_fills</option><option>failed</option><option>screened_out</option></select>
-        <select id="f-decision"><option value="">any decision</option>
-          <option>undecided</option><option>shortlisted</option><option>watching</option><option>rejected</option></select>
-        <select id="f-profile"><option value="">all profiles</option><option value="">regular only</option><option value="market-maker-like">market-maker-like</option></select>
-        <label class="small muted"><input type="checkbox" id="f-evaluated-only"> evaluated only</label>
+      <div><h2>Candidates</h2><div id="counts" class="muted small"></div></div>
+      <div class="filters">
+        <label>Checked?
+          <select id="f-checked">
+            <option value="">any</option>
+            <option value="evaluated">full check done</option>
+            <option value="queued">waiting in the queue</option>
+            <option value="tier1_pending">not checked yet</option>
+            <option value="no_perp_fills">can't be checked</option>
+            <option value="failed">last check failed</option>
+            <option value="screened_out">set aside automatically</option>
+          </select></label>
+        <label>Type?
+          <select id="f-type">
+            <option value="">any</option>
+            <option value="wallet">individual wallet</option>
+            <option value="vault">pooled vault</option>
+            <option value="vault_leader">wallet that runs a vault</option>
+          </select></label>
+        <label>My decision?
+          <select id="f-decision">
+            <option value="">any</option><option>undecided</option><option>shortlisted</option><option>watching</option><option>rejected</option>
+          </select></label>
         <button id="reload" class="secondary">Reload</button>
       </div>
     </div>
-    <p class="muted small">Tier 1 figures are a <b>proxy</b> from the exchange's weekly P&amp;L series. Tier 2 figures come from the wallet's public fills and the approved scoring. They are shown separately and are not equivalent. Nothing here is a ranking score; “why next” is the queue order and its reasons.</p>
-    <div class="scroll">
-    <table id="cands"><thead><tr>
-      <th></th><th>Wallet</th><th>Why it entered</th><th>Status / evidence</th><th>Why next</th>
-      <th colspan="4" class="grp">Tier 1 · weekly P&amp;L proxy</th>
-      <th colspan="6" class="grp">Tier 2 · fills (approved definitions)</th>
-      <th>Decision</th><th></th>
-    </tr><tr class="sub">
-      <th></th><th></th><th></th><th></th><th></th>
-      <th>age</th><th>active mo</th><th>pos %</th><th>best-mo share</th>
-      <th>active mo</th><th>pos %</th><th>best-mo share</th><th>trades</th><th>net $</th><th>labels</th>
-      <th></th><th></th>
-    </tr></thead><tbody></tbody></table>
-    </div>
-    <details class="add"><summary>Add a wallet manually</summary>
+    <p class="muted small legend">
+      <span class="key est"></span> estimate from the exchange's weekly summary &nbsp;
+      <span class="key trade"></span> based on the account's public trades &nbsp;·&nbsp; bars show each month's net result; green up, red down.
+    </p>
+    <div id="cards"></div>
+    <details class="add"><summary>Add a wallet by address</summary>
       <form id="add-manual" class="row wrap">
         <input name="address" placeholder="0x…" required pattern="0x[0-9a-fA-F]{40}" size="46">
         <input name="note" placeholder="where it came from"><button type="submit">Add</button>
@@ -54,31 +89,21 @@
   </section>
 
   <section id="view-wallet" hidden>
-    <a href="#candidates" class="small">← candidates</a>
-    <h2 id="w-title"></h2>
-    <div id="w-banner" class="banner"></div>
-    <div class="cols">
-      <div><h3>Why it entered</h3><div id="w-why"></div></div>
-      <div><h3>Decision</h3><div id="w-decide"></div></div>
-    </div>
-    <div class="cols">
-      <div><h3>Tier 1 · weekly P&amp;L <span class="badge warn">proxy</span></h3><div id="w-t1"></div></div>
-      <div><h3>Tier 2 · fills <span class="badge ok">approved basis</span></h3><div id="w-t2"></div></div>
-    </div>
-    <h3>Monthly table (approved report)</h3><div id="w-months" class="scroll"></div>
-    <h3>Round trips</h3><div id="w-rts" class="scroll"></div>
-    <h3>Open positions</h3><div id="w-pos"></div>
-    <h3>Raw fills <span class="muted small" id="w-fills-n"></span></h3><div id="w-fills" class="scroll"></div>
-    <h3>History</h3><div id="w-events" class="scroll"></div>
+    <a href="#candidates" class="small">← all candidates</a>
+    <div id="w-summary"></div>
+    <details id="w-more" class="more"><summary>More detail — exact figures, tables and history</summary>
+      <div id="w-detail"></div>
+    </details>
   </section>
 
   <section id="view-compare" hidden>
-    <h2>Compare <span class="muted small">select wallets on the Candidates tab (up to 6)</span></h2>
+    <h2>Compare <span class="muted small">tick candidates on the Candidates tab (up to 6)</span></h2>
     <div id="cmp" class="scroll"></div>
   </section>
 
   <section id="view-runs" hidden>
     <h2>Runs &amp; budget</h2>
+    <p id="runs-plain" class="plain"></p>
     <div id="runs"></div>
   </section>
 </main>

@@ -80,6 +80,10 @@ def compute_reports(store: Store, provider, cfg: SizingConfig, mode: str = "hist
     now_ms = now_ms or int(_time.time() * 1000)
     my_eq = MyEquitySnapshots(store.my_equity(), mode)
     assets = provider.assets() if my_eq.snaps else {}
+    if assets:
+        # Wallet Manager (approved 2026-12-07): keep the universe so copyability can be recomputed offline
+        # when Harry's equity changes - no extra API call, the ingest already fetched it.
+        store.put_asset_universe(assets, now_ms)
     c4h = store.candles("4h")
     vindex = VelocityIndex(c4h) if c4h else None
     return [wallet_report(store, w, my_eq, assets, cfg, now_ms, equity_cfg=equity_cfg, velocity_index=vindex)

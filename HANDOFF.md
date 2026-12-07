@@ -100,6 +100,20 @@ Still UNCLASSIFIED — each blocks Impact % for its month. Classify only with Ha
 These four groups block nothing today (those months have no equity point anyway) but are latent and
 will start blocking as equity coverage grows.
 
+## Wallet Manager (2026-12-08, built overnight on Harry's approved decisions)
+- `wallet_judge/web/manager.py` + `/api/manager`, `/api/equity`; UI default view `#manager`. Sections:
+  Recommended (sustained only, ranked by median Impact %), Promising (mixed/insufficient, closest first with the
+  exact missing evidence and earliest qualifying month), Excluded (other labels + legacy unscoped records marked
+  unusable), Rejected (collapsed, kept), Pooled vaults (separate, blocked pending the vault-flow rule), and the
+  bottleneck table (live counts; "improves by" collection / fix / decision / none).
+- Equity fit: existing sizing logic, `today` mode, 90-day window anchored to compute time, 30-entry small-sample
+  warning, stale-source-equity share shown; needs `asset_universe`, which `compute_reports` now persists during
+  the daily ingest. Until the first post-change ingest runs, every row shows "equity fit pending".
+- Recommendation count at build time: **0** (all 26 reports are `insufficient`; max 3 measured months). Earliest
+  any wallet can reach the bar: end of Feb 2027 (`0xd46979f0`), assuming monthly trading and equity coverage.
+- NOT done, awaiting Harry: Tier-2 15/5 slot reservation (`docs/proposals/2026-12-08-tier2-slot-allocation.md`),
+  vault-flow rule (`docs/proposals/2026-12-08-vault-flows.md`, recommends capturing raw ledger payloads first).
+
 ## Open items, in order
 1. Self-send classification rule — needs Harry's decision, with the accountClassTransfer overlap
    resolved first. Worked example to be proposed before implementing.

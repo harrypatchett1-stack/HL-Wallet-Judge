@@ -59,6 +59,12 @@ CREATE TABLE IF NOT EXISTS vault_links (vault_address TEXT, leader_address TEXT,
     child_addresses TEXT, name TEXT, created_ms INTEGER, tvl REAL, is_closed INTEGER, followers INTEGER,
     leader_fraction REAL, leader_commission REAL, source TEXT, observed_ms INTEGER,
     PRIMARY KEY (vault_address, leader_address, source));
+-- Wallet Manager (additive, 2026-12-08): the perp universe captured during the existing daily ingest so
+-- copyability can be recomputed offline, and the per-(wallet, equity) copy-fit results.
+CREATE TABLE IF NOT EXISTS asset_universe (coin TEXT PRIMARY KEY, sz_decimals INTEGER, max_leverage INTEGER,
+    delisted INTEGER, fetched_ms INTEGER);
+CREATE TABLE IF NOT EXISTS copy_fit_cache (wallet TEXT, equity_value REAL, window_days INTEGER, computed_ms INTEGER,
+    data TEXT, PRIMARY KEY (wallet, equity_value, window_days));
 """
 
 
@@ -121,6 +127,12 @@ class Store:
     def fills(self, wallet: str) -> list[Fill]:
         rows = [Fill(**json.loads(r[0])) for r in
                 self.db.execute("SELECT data FROM fills WHERE wallet=? ORDER BY time_ms, tid", (wallet,))]
+        return order_fills(rows)
+
+    def fills_since(self, wallet: str, since_ms: int) -> list[Fill]:
+        """Fills at or after since_ms only (the copy-fit window); same ordering rules as fills()."""
+        rows = [Fill(**json.loads(r[0])) for r in
+                self.db.execute("SELECT data FROM fills WHERE wallet=? AND time_ms>=? ORDER BY time_ms, tid", (wallet, since_ms))]
         return order_fills(rows)
 
     def funding(self, wallet: str) -> list[FundingEvent]:
@@ -389,6 +401,31 @@ class Store:
         return [VaultLink(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], bool(r[8]), r[9], r[10], r[11], r[12], r[13])
                 for r in self.db.execute("SELECT * FROM vault_links WHERE vault_address=? OR leader_address=? "
                                          "ORDER BY observed_ms DESC", (a, a))]
+
+    # ---- Wallet Manager ------------------------------------------------------------------------------
+    def put_asset_universe(self, assets: dict, t: int):
+        """Snapshot of the perp universe as fetched by the daily ingest. Replaces the previous snapshot of
+        the same coin (it is a cache of live metadata, not a historical record)."""
+        self.db.executemany("INSERT OR REPLACE INTO asset_universe VALUES (?,?,?,?,?)",
+                            [(a.coin, a.sz_decimals, a.max_leverage, int(a.delisted), t) for a in assets.values()])
+        self.db.commit()
+
+    def asset_universe(self) -> tuple[Optional[int], dict]:
+        from .models import AssetMeta
+        rows = self.db.execute("SELECT coin, sz_decimals, max_leverage, delisted, fetched_ms FROM asset_universe").fetchall()
+        if not rows:
+            return None, {}
+        return max(r[4] for r in rows), {r[0]: AssetMeta(r[0], r[1], r[2], bool(r[3])) for r in rows}
+
+    def put_copy_fit(self, wallet: str, equity_value: float, window_days: int, data: dict, t: int):
+        self.db.execute("INSERT OR REPLACE INTO copy_fit_cache VALUES (?,?,?,?,?)",
+                        (wallet, float(equity_value), int(window_days), t, json.dumps(data, default=str)))
+        self.db.commit()
+
+    def copy_fit(self, wallet: str, equity_value: float, window_days: int) -> Optional[tuple[int, dict]]:
+        r = self.db.execute("SELECT computed_ms, data FROM copy_fit_cache WHERE wallet=? AND equity_value=? AND window_days=?",
+                            (wallet, float(equity_value), int(window_days))).fetchone()
+        return (r[0], json.loads(r[1])) if r else None
 
     def vault_addresses(self) -> set:
         return {r[0] for r in self.db.execute("SELECT DISTINCT vault_address FROM vault_links")}

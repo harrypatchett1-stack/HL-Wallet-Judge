@@ -361,3 +361,184 @@ def runs_overview(store: Store) -> dict:
     t1, _ = store.day_counts("tier1", day0); t2, _ = store.day_counts("tier2", day0)
     return {"today": {"tier1_done": t1, "tier2_done": t2}, "pipeline_runs": store.runs("pipeline", 20),
             "stream_runs": store.stream_runs(10)}
+
+
+# =====================================================================================================
+# Plain-English summary (presentation only). Derived strictly from stored fields; no new metrics.
+# Bands are labels for presentation, always shown next to the actual value, never used in scoring.
+# =====================================================================================================
+POSITIVE_BANDS = ((0.67, "most"), (0.40, "about half"), (0.0, "few"))                       # >=67 | >=40 & <67 | <40
+CONCENTRATION_BANDS = ((0.50, "depends heavily on one month"), (0.25, "one month stands out"), (0.0, "spread out"))
+
+
+def positive_band(share):
+    if share is None:
+        return None
+    for lo, label in POSITIVE_BANDS:
+        if share >= lo:
+            return label
+    return "few"
+
+
+def concentration_band(share):
+    if share is None:
+        return None
+    for lo, label in CONCENTRATION_BANDS:
+        if share >= lo:
+            return label
+    return "spread out"
+
+
+_IDENTITY = {
+    "vault": ("Pooled vault", "A pooled vault: many people's money traded as one account. Every figure here is the vault's result, not its manager's personal trading."),
+    "vault_leader": ("Wallet that runs a vault", "An individual wallet that also manages a vault. Its own summary figures may include the vault's results, so they are not treated as this wallet's personal record."),
+    "vault_and_leader": ("Pooled vault that also runs other vaults", "A pooled vault whose address also manages other vaults. Figures here are this vault's own results."),
+    "wallet": ("Individual wallet", "An individual trading account on Hyperliquid."),
+}
+_COMPLETENESS = {
+    "complete": "Trade history appears complete: the earliest trade we hold is within two weeks of the account's first activity.",
+    "possibly_truncated": "Trade history may be incomplete: the earliest trade we hold is long after the account's first activity.",
+    "truncated": "Trade history is incomplete: the exchange did not return the oldest trades, so results start partway through{since}.",
+}
+
+
+def _kind(roles) -> str:
+    r = set(roles or [])
+    if "vault" in r and "vault_leader" in r:
+        return "vault_and_leader"
+    if "vault" in r:
+        return "vault"
+    if "vault_leader" in r:
+        return "vault_leader"
+    return "wallet"
+
+
+def _month_label(ms) -> str:
+    return time.strftime("%B %Y", time.gmtime(ms / 1000)) if ms else ""
+
+
+def summarize(row: dict, guard_detail: Optional[str] = None, queue_position: Optional[int] = None) -> dict:
+    kind = _kind(row.get("roles"))
+    title, identity_sentence = _IDENTITY[kind]
+    t1, t2 = row.get("tier1"), row.get("tier2")
+    legacy = bool(t2) and "scope" not in t2                    # a Tier-2 record from before scopes existed: never used as a basis
+    basis_metrics, basis = None, None
+    # A full check whose trade history holds no completed month (months_active == 0) has nothing to chart; the
+    # estimate is shown instead and the evidence says so. Both sets of figures stay separate - never merged.
+    trades_empty = bool(t2) and not legacy and not (t2.get("months_active") or 0)
+    if t2 and not legacy and not trades_empty:
+        basis_metrics, basis = t2, "trades"
+    elif t1:
+        basis_metrics, basis = t1, "estimate"
+    elif t2 and not legacy:
+        basis_metrics, basis = t2, "trades"
+    m = basis_metrics or {}
+    series = sorted(((k, round(float(v), 2)) for k, v in (m.get("monthly") or {}).items()))
+    perf = {"basis": basis,
+            "basis_label": {"trades": "Based on its public trades", "estimate": "Estimate from the exchange's weekly summary", None: "No performance data yet"}[basis],
+            "series": series, "net_total": m.get("net_total"), "months_active": m.get("months_active"),
+            "best_month": m.get("best_month"), "worst_month": m.get("worst_month"),
+            "note": None if series else ("No completed months of results yet." if basis else "Nothing has been checked yet.")}
+
+    share, months = m.get("positive_month_share"), m.get("months_active") or 0
+    consistency = {"label": positive_band(share), "share": share, "months": months or None,
+                   "positive": int(round(share * months)) if share is not None and months else None,
+                   "reason": None if share is not None else (m.get("evidence_note") or "no completed months of results")}
+    cshare = m.get("best_month_share")
+    concentration = {"label": concentration_band(cshare), "share": cshare,
+                     "reason": None if cshare is not None else (m.get("best_month_share_note") or ("not computed" if basis else "no data"))}
+    dependability = {"max_drawdown_usd": m.get("max_drawdown_usd"), "drawdown_now_usd": m.get("drawdown_now_usd"),
+                     "recent_3m_net": m.get("recent_3m_net"), "prior_net": m.get("prior_net")}
+
+    points = []
+    if basis == "trades":
+        points.append("Figures come from this account's individual trades as recorded by the exchange.")
+    elif basis == "estimate":
+        points.append("Figures are a rough estimate from the exchange's weekly summary, not from its trades; whether open positions are included is unverified.")
+    if trades_empty and basis == "estimate":
+        since = f" (we hold trades from {_month_label(t2.get('history_from_ms'))})" if t2.get("history_from_ms") else ""
+        points.append("A full check of its trades has been run, but the trade history we hold covers no completed month yet"
+                      + since + ", so the chart shows the estimate instead.")
+    if kind in ("vault", "vault_and_leader"):
+        points.append("This is a pooled account: results belong to the vault, not to any one person.")
+    if (t1 or {}).get("may_include_vault_pnl"):
+        points.append("This wallet runs a vault; its summary figures may include the vault's results and are not treated as its personal record.")
+    # completeness is a property of the TRADE history, so its wording and start month always come from the trades
+    # record (or the approved report), never from the estimate - even when the estimate is what is charted
+    trades_rec = t2 if (t2 and not legacy) else {}
+    comp = trades_rec.get("completeness") or (row.get("approved") or {}).get("completeness")
+    if comp in _COMPLETENESS:
+        since = f" (from {_month_label(trades_rec.get('history_from_ms'))})" if trades_rec.get("history_from_ms") else ""
+        points.append(_COMPLETENESS[comp].format(since=since))
+    ev_level, ev_note = m.get("evidence_level"), m.get("evidence_note")
+    if basis and ev_level:
+        counts = f"{months} completed month(s)" + (f", {m.get('round_trips_total')} complete trade(s)" if m.get("round_trips_total") is not None else "")
+        src = " in the estimate" if basis == "estimate" else ""
+        points.append({"adequate": f"Enough completed months{src} to read a pattern: {counts}.", "thin": f"Thin evidence{src}: {counts}" + (f" — {ev_note}" if ev_note else "") + ".",
+                       "none": "No completed months of results yet."}.get(ev_level, ev_note or ""))
+    if legacy:
+        points.append("An older full-check record from before the current rules exists for this address; it is not used here.")
+    for f in (row.get("approved") or {}).get("flags", []) or []:
+        if f.startswith("UNREALISED_WARNING"):
+            # the stored warning fires for a large unrealised loss OR when unrealised P&L could not be computed: repeat it, don't interpret it
+            points.append("Warning on open positions at the latest month end: " + f.split(": ", 1)[-1].split(";")[0] + ".")
+        elif f == "POSITIONS_DONT_RECONCILE":
+            points.append("The positions rebuilt from its trades do not match the live account, so some trades are missing.")
+    evidence = {"headline": perf["basis_label"], "points": points, "legacy_unscoped": legacy,
+                "may_include_vault_pnl": bool((t1 or {}).get("may_include_vault_pnl")), "completeness": comp}
+
+    st, dec = row.get("status"), row.get("decision") or "undecided"
+    hint = ""
+    if guard_detail and "}" in guard_detail:
+        hint = guard_detail[guard_detail.rfind("}") + 1:].strip(" .")
+    heads = {"new": ("Waiting for a first quick check.", "The first check is an estimate from the exchange's weekly summary."),
+             "tier1_pending": ("Waiting for a first quick check.", "The first check is an estimate from the exchange's weekly summary."),
+             "tier1_done": ("In the queue for a full check of its public trades.", None),
+             "queued": ("In the queue for a full check of its public trades.", None),
+             "evaluating": ("A full check is running now.", None),
+             "evaluated": ("Full check complete.", None),
+             "no_perp_fills": ("Cannot be evaluated as a trader: no trades of its own were found.", hint or None),
+             "failed": ("The last check failed and will be retried.", (row.get("last_error") or "")[:160] or None),
+             "screened_out": (f"Set aside automatically (rule: {row.get('screen_rule') or 'unknown'}). This can be reversed.", None)}
+    headline, detail = heads.get(st, (st or "", None))
+    if st in ("tier1_done", "queued") and queue_position:
+        detail = f"Queue position {queue_position:,} (queue order is about what to check next, not about quality)."
+    decision_text = None if dec == "undecided" else f"Your decision: {dec}" + (f" — {row['decision_note']}" if row.get("decision_note") else "")
+    next_step = {"headline": headline, "detail": detail, "decision": decision_text, "queue_position": queue_position}
+    return {"identity": {"kind": kind, "title": title, "sentence": identity_sentence}, "performance": perf,
+            "consistency": consistency, "concentration": concentration, "dependability": dependability,
+            "evidence": evidence, "next_step": next_step}
+
+
+def _queue_positions(store: Store) -> dict:
+    return {c.address: i + 1 for i, c in enumerate(store.candidates(status="queued", order="priority DESC, first_seen_ms ASC"))}
+
+
+def _latest_guard(store: Store, address: str) -> Optional[str]:
+    for e in store.candidate_events(address, limit=50):
+        if e.kind == "guard":
+            return e.detail
+    return None
+
+
+def with_summary(store: Store, row: dict, positions: Optional[dict] = None) -> dict:
+    positions = positions if positions is not None else _queue_positions(store)
+    guard = _latest_guard(store, row["address"]) if row.get("status") == "no_perp_fills" else None
+    row["summary"] = summarize(row, guard, positions.get(row["address"]))
+    return row
+
+
+def candidates_overview_v2(store: Store, status: Optional[str] = None, decision: Optional[str] = None,
+                           limit: int = 500) -> list[dict]:
+    positions = _queue_positions(store)
+    return [with_summary(store, r, positions) for r in candidates_overview(store, status, decision, None, limit)]
+
+
+def candidate_detail_v2(store: Store, address: str) -> Optional[dict]:
+    d = candidate_detail(store, address)
+    return with_summary(store, d) if d else None
+
+
+def compare_v2(store: Store, addresses: list[str]) -> list[dict]:
+    positions = _queue_positions(store)
+    return [with_summary(store, r, positions) for r in compare(store, addresses)]

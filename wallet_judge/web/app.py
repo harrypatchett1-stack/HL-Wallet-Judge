@@ -16,6 +16,7 @@ from ..config import Settings, settings as load_settings
 from ..instances.assignments import AssignmentError
 from ..store import Store
 from . import api
+from . import manager as manager_mod
 
 STATIC = Path(__file__).parent / "static"
 
@@ -108,8 +109,11 @@ def create_app(settings: Optional[Settings] = None, client_factory=None) -> Fast
     @app.get("/api/candidates")
     def candidates(status: Optional[str] = Query(None), decision: Optional[str] = Query(None),
                    profile: Optional[str] = Query(None), limit: int = Query(300, ge=1, le=2000)):
+        # Presentation redesign 2026-12-07: every row carries a plain-English `summary` derived from stored
+        # fields; all original fields remain in the payload unchanged.
         with store() as s:
-            return api.candidates_overview(s, status, decision, profile, limit)
+            rows = api.candidates_overview_v2(s, status, decision, limit)
+        return [r for r in rows if profile is None or r.get("profile") == profile]
 
     @app.get("/api/candidates/counts")
     def candidate_counts():
@@ -119,12 +123,12 @@ def create_app(settings: Optional[Settings] = None, client_factory=None) -> Fast
     @app.get("/api/candidates/compare")
     def compare(addresses: str = Query(...)):
         with store() as s:
-            return api.compare(s, [a.strip().lower() for a in addresses.split(",") if a.strip()])
+            return api.compare_v2(s, [a.strip().lower() for a in addresses.split(",") if a.strip()])
 
     @app.get("/api/candidates/{address}")
     def candidate(address: str):
         with store() as s:
-            d = api.candidate_detail(s, address)
+            d = api.candidate_detail_v2(s, address)
         if d is None:
             raise HTTPException(404, "unknown candidate")
         return d
@@ -156,6 +160,22 @@ def create_app(settings: Optional[Settings] = None, client_factory=None) -> Fast
     def queue(address: str):
         with store() as s:
             return _run(api.queue_now, s, address)
+
+    # ---- Wallet Manager (2026-12-08): recommendations, why-not-yet, bottlenecks; equity is appended, never edited
+    @app.get("/api/manager")
+    def manager():
+        with store() as s:
+            return manager_mod.manager_view(s, tier2_cap=cfg.tier2_daily_cap)
+
+    @app.get("/api/equity")
+    def equity():
+        with store() as s:
+            return manager_mod.equity_state(s)
+
+    @app.post("/api/equity")
+    def set_equity(payload: dict = Body(...)):
+        with store() as s:
+            return _run(manager_mod.set_equity, s, payload.get("value"))
 
     @app.get("/api/runs")
     def runs():

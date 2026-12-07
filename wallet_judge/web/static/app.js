@@ -1,12 +1,15 @@
-// Wallet Finder discovery UI. Reads only; the writes are your decisions and queue requests.
+// Wallet Finder — presentation layer. Plain-English summaries come from the API's `summary` block, which is
+// derived only from stored fields. Exact figures live under "More detail". Actions are unchanged:
+// decision select, Evaluate next (queue), reverse (unscreen), add by address, reload.
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const short = w => w ? w.slice(0, 6) + "…" + w.slice(-4) : "";
-const money = v => v == null ? "—" : `<span class="${v < 0 ? "neg" : "pos"}">${Number(v).toLocaleString(undefined, {maximumFractionDigits: 0})}</span>`;
+const usd = v => v == null ? "—" : (v < 0 ? "−" : "") + "$" + Math.abs(Math.round(v)).toLocaleString();
+const money = v => v == null ? "—" : `<span class="${v < 0 ? "neg" : "pos"}">${v >= 0 ? "+" : ""}${usd(v)}</span>`;
 const pct = v => v == null ? "—" : Math.round(v * 100) + "%";
 const when = ms => ms ? new Date(ms).toLocaleString() : "—";
-const ago = ms => ms == null ? "—" : `${Math.max(0, Math.round((Date.now() - ms) / 60000))} min ago`;
-const badge = (t, c) => `<span class="badge ${c}">${esc(t)}</span>`;
+const ago = ms => { if (ms == null) return "—"; const m = Math.max(0, Math.round((Date.now() - ms) / 60000)); return m < 120 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+const monthName = m => { const [y, mo] = m.split("-"); return new Date(Date.UTC(+y, +mo - 1, 1)).toLocaleString(undefined, {month: "short", year: "2-digit"}); };
 const selected = new Set();
 
 async function api(path, opts = {}) {
@@ -20,96 +23,125 @@ function toast(msg, bad = false) {
   clearTimeout(t._h); t._h = setTimeout(() => (t.hidden = true), 6000);
 }
 
+// ---- inline SVG charts (no dependency) ----------------------------------------------------------
+const HATCH = `<defs><pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="4" fill="#9ca3af"/></pattern></defs>`;
+function strip(series, estimate) {
+  if (!series || !series.length) return `<div class="muted small">no monthly results yet</div>`;
+  const W = 360, H = 44, n = series.length, bw = Math.max(2, Math.floor(W / n) - 1);
+  const max = Math.max(...series.map(([, v]) => Math.abs(v)), 1e-9), mid = H / 2;
+  const bars = series.map(([m, v], i) => {
+    const h = Math.max(1, Math.abs(v) / max * (mid - 2)), x = i * (W / n), y = v >= 0 ? mid - h : mid;
+    return `<rect class="bar ${estimate ? "est" : (v >= 0 ? "up" : "down")}" x="${x}" y="${y}" width="${bw}" height="${h}"><title>${esc(monthName(m))}: ${esc(usd(v))}</title></rect>`;
+  }).join("");
+  return `<svg class="strip" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="monthly results">${HATCH}<line class="axis" x1="0" x2="${W}" y1="${mid}" y2="${mid}"/>${bars}</svg>`;
+}
+function chart(series, estimate) {
+  if (!series || !series.length) return `<div class="muted">No monthly results to chart yet.</div>`;
+  const W = 900, H = 240, padL = 60, padR = 16, padT = 10, padB = 28, n = series.length;
+  const iw = W - padL - padR, ih = H - padT - padB, bw = Math.max(2, iw / n - 2);
+  let cum = 0; const cumv = series.map(([, v]) => (cum += v));
+  const lo = Math.min(0, ...series.map(([, v]) => v), ...cumv), hi = Math.max(0, ...series.map(([, v]) => v), ...cumv) || 1;
+  const y = v => padT + (hi - v) / (hi - lo || 1) * ih, x = i => padL + i * (iw / n);
+  const bars = series.map(([m, v], i) => `<rect class="bar ${estimate ? "est" : (v >= 0 ? "up" : "down")}" x="${x(i)}" y="${Math.min(y(v), y(0))}" width="${bw}" height="${Math.max(1, Math.abs(y(v) - y(0)))}"><title>${esc(monthName(m))}: ${esc(usd(v))}</title></rect>`).join("");
+  const line = `<polyline class="cum" points="${cumv.map((c, i) => `${x(i) + bw / 2},${y(c)}`).join(" ")}"><title>running total</title></polyline>`;
+  const ticks = [lo, 0, hi].filter((v, i, a) => a.indexOf(v) === i).map(v => `<text class="tick" x="${padL - 6}" y="${y(v) + 3}" text-anchor="end">${esc(usd(v))}</text><line class="axis" x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}"/>`).join("");
+  const step = Math.ceil(n / 9), labels = series.map(([m], i) => i % step ? "" : `<text class="tick" x="${x(i) + bw / 2}" y="${H - 8}" text-anchor="middle">${esc(monthName(m))}</text>`).join("");
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="monthly net results with running total">${HATCH}${ticks}${bars}${line}${labels}</svg>
+    <div class="muted small">Bars: each month's net result${estimate ? " (hatched = estimate)" : ""}. Line: running total over the period shown.</div>`;
+}
+
 // ---- routing ----------------------------------------------------------------------------------
 function route() {
-  const h = location.hash || "#candidates";
-  const [view, arg] = h.slice(1).split("/");
+  const [view, arg] = (location.hash || "#manager").slice(1).split("/");
   document.querySelectorAll("main > section").forEach(s => (s.hidden = true));
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.dataset.view === view));
-  if (view === "wallet" && arg) { $("#view-wallet").hidden = false; loadWallet(arg); }
+  if (view === "manager") { $("#view-manager").hidden = false; loadManager(); }
+  else if (view === "wallet" && arg) { $("#view-wallet").hidden = false; loadWallet(arg); }
   else if (view === "compare") { $("#view-compare").hidden = false; loadCompare(); }
   else if (view === "runs") { $("#view-runs").hidden = false; loadRuns(); }
-  else { $("#view-candidates").hidden = false; loadCandidates(); }
+  else if (view === "candidates") { $("#view-candidates").hidden = false; loadCandidates(); }
+  else { location.hash = "#manager"; }
 }
 window.addEventListener("hashchange", route);
 
-// ---- candidates -------------------------------------------------------------------------------
+// ---- shared summary renderers ---------------------------------------------------------------------
+function consistencyText(s) {
+  const c = s.consistency;
+  if (c.label == null) return `<span class="muted">Not enough results to say — ${esc(c.reason)}.</span>`;
+  return `Positive in <b>${esc(c.label)}</b> months (${c.positive} of ${c.months}, ${pct(c.share)}).`;
+}
+function concentrationText(s) {
+  const c = s.concentration;
+  if (c.label == null) return `<span class="muted">Largest month's share of gains: not meaningful — ${esc(c.reason)}.</span>`;
+  return `Gains <b>${esc(c.label)}</b>: the largest month was ${pct(c.share)} of all gains.`;
+}
+function decisionControl(c) {
+  const opts = ["undecided", "shortlisted", "watching", "rejected"].map(d => `<option ${c.decision === d ? "selected" : ""}>${d}</option>`).join("");
+  return `<label class="small muted">My decision <select data-decide="${esc(c.address)}">${opts}</select></label>`;
+}
+function actionsFor(c) {
+  const q = c.status !== "evaluating" ? `<button class="tiny secondary" data-queue="${esc(c.address)}">Evaluate next</button>` : "";
+  const u = c.status === "screened_out" ? `<button class="tiny secondary" data-unscreen="${esc(c.address)}">reverse</button>` : "";
+  return `<div class="actions">${decisionControl(c)} ${q} ${u}</div>`;
+}
 function whyText(why) {
   return (why || []).map(w => {
-    if (w.source === "ws_trades") {
-      const coins = Object.entries(w.coins).map(([c, n]) => `${c}×${n}`).join(", ");
-      const seeds = w.seed_counterparties.length ? ` · <b>counterparty of seed ${w.seed_counterparties.map(short).join(", ")}</b>` : "";
-      return `<div class="why"><b>seen trading</b> ${esc(coins)} (${w.count} sightings, ${when(w.first_ms)} → ${when(w.last_ms)})${seeds}</div>`;
-    }
-    if (w.source === "vault") return `<div class="why"><b>vault leader</b>: ${w.vaults.map(v => `${esc(v.name || v.vault)} (tvl ${esc(v.tvl)}${v.is_closed ? ", closed" : ""})`).join("; ")}</div>`;
-    if (w.source === "vault_address") return `<div class="why"><b>is itself a vault</b></div>`;
-    if (w.source === "manual") return `<div class="why"><b>added manually</b>: ${esc(w.notes.join("; "))}</div>`;
-    return `<div class="why">${esc(w.source)}</div>`;
-  }).join("");
+    if (w.source === "ws_trades") return `seen trading ${esc(Object.entries(w.coins).map(([c, n]) => `${c}×${n}`).join(", "))} (${w.count} sightings, ${when(w.first_ms)} → ${when(w.last_ms)})` + (w.seed_counterparties.length ? `; counterparty of seed ${w.seed_counterparties.map(short).join(", ")}` : "");
+    if (w.source === "vault") return `listed as the manager of vault(s): ${w.vaults.map(v => `${esc(v.name || v.vault)} (tvl ${esc(v.tvl)}${v.is_closed ? ", closed" : ""})`).join("; ")}`;
+    if (w.source === "vault_address") return `listed as a vault in the public vault list`;
+    if (w.source === "manual") return `added by you: ${esc(w.notes.join("; "))}`;
+    return esc(w.source);
+  }).map(t => `<div>${t}</div>`).join("");
 }
-function roleBadges(c) {
-  return (c.roles || []).map(r => badge(r === "vault" ? "VAULT" : r === "vault_leader" ? "leads a vault" : "wallet", r === "vault" ? "ok" : r === "vault_leader" ? "warn" : "")).join(" ");
+function metricsDl(m) {
+  if (!m) return `<div class="muted">none</div>`;
+  const rows = [["basis", m.basis], ["scope", m.scope], ["active months", m.months_active], ["months spanned", m.months_spanned], ["activity ratio (active ÷ spanned)", m.activity_ratio],
+    ["positive-month share", pct(m.positive_month_share)], ["largest month's share of gains", m.best_month_share == null ? (m.best_month_share_note || "n/a") : pct(m.best_month_share)],
+    ["gains total", usd(m.gains_total)], ["losses total", usd(m.losses_total)], ["net total", usd(m.net_total)], ["best month", usd(m.best_month)], ["worst month", usd(m.worst_month)],
+    ["largest drop from a peak (max drawdown)", usd(m.max_drawdown_usd)], ["current distance below peak", usd(m.drawdown_now_usd)], ["last 3 months net", usd(m.recent_3m_net)], ["earlier months net", usd(m.prior_net)],
+    ["complete trades (round trips)", m.round_trips_total], ["trades per active month", m.round_trips_per_active_month], ["evidence level", m.evidence_level], ["evidence note", m.evidence_note],
+    ["history completeness", m.completeness], ["account age (weeks)", m.account_age_weeks], ["account value (all dexes)", usd(m.account_value_usd)], ["may include vault P&L", m.may_include_vault_pnl], ["note", m.proxy_note || m.scope_note]];
+  return "<dl>" + rows.filter(([, v]) => v !== undefined).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v ?? "—")}</dd>`).join("") + "</dl>";
 }
-function linkText(c) {
-  const L = c.links || {as_vault: [], as_leader: []};
-  const a = L.as_vault.map(v => `led by <a href="#wallet/${esc(v.leader)}"><code>${esc(short(v.leader))}</code></a>${v.followers != null ? `, ${v.followers} followers` : ""}${v.leader_fraction != null ? `, leader ${Math.round(v.leader_fraction * 100)}%` : ""}${v.relationship !== "normal" ? ", " + esc(v.relationship) : ""}`);
-  const b = L.as_leader.map(v => `leads <a href="#wallet/${esc(v.vault)}"><code>${esc(v.name || short(v.vault))}</code></a> (tvl ${money(v.tvl)})`);
-  return [...a, ...b].map(x => `<div class="small">${x}</div>`).join("");
-}
-function stateCell(c) {
-  const st = badge(c.status, c.status === "evaluated" ? "ok" : c.status === "failed" ? "bad" : c.status === "screened_out" ? "bad" : c.status === "no_perp_fills" ? "bad" : "warn");
-  const ev = badge(`evidence: ${c.evidence_level}`, c.evidence_level === "adequate" ? "ok" : "warn");
-  const rule = c.screen_rule ? `<div class="small muted">rule: ${esc(c.screen_rule)} <button class="tiny secondary" data-unscreen="${esc(c.address)}">reverse</button></div>` : "";
-  const prof = c.profile ? badge(c.profile, "warn") : "";
-  const err = c.last_error ? `<div class="small bad" title="${esc(c.last_error)}">${esc(c.last_error.slice(0, 60))}</div>` : "";
-  const np = c.status === "no_perp_fills" ? `<div class="small muted">no own perp fills: Tier-2 slot not consumed</div>` : "";
-  return `${st} ${ev} ${prof}${rule}${err}${np}`;
-}
-function scopeTag(m) {
-  if (!m) return "";
-  if (m.scope === "vault") return ` ${badge("vault perf", "ok")}`;
-  if (m.may_include_vault_pnl) return ` ${badge("may incl. vault P&L", "bad")}`;
-  return "";
-}
-function t1Cells(m) {
-  if (!m) return "<td>—</td><td>—</td><td>—</td><td>—</td>";
-  const share = m.best_month_share == null ? `<span class="muted" title="${esc(m.best_month_share_note || "")}">n/a</span>` : pct(m.best_month_share);
-  return `<td class="num">${m.account_age_weeks ?? "—"}w${scopeTag(m)}</td><td class="num">${m.months_active}</td><td class="num">${pct(m.positive_month_share)}</td><td class="num">${share}</td>`;
-}
-function t2Cells(m, ap) {
-  if (!m) return "<td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>";
-  const share = m.best_month_share == null ? `<span class="muted" title="${esc(m.best_month_share_note || "")}">n/a</span>` : pct(m.best_month_share);
-  const labels = ap ? [ap.repeatability, ap.early_edge, ap.velocity].filter(Boolean).map(l => badge(l, "")).join(" ") +
-    (ap.completeness && ap.completeness !== "complete" ? " " + badge(ap.completeness, "warn") : "") : "";
-  return `<td class="num">${m.months_active}${scopeTag(m)}</td><td class="num">${pct(m.positive_month_share)}</td><td class="num">${share}</td>
-          <td class="num">${m.round_trips_total ?? "—"}</td><td class="num">${money(m.net_total)}</td><td>${labels}</td>`;
-}
-function decisionCell(c) {
-  const opts = ["undecided", "shortlisted", "watching", "rejected"].map(d => `<option ${c.decision === d ? "selected" : ""}>${d}</option>`).join("");
-  return `<select data-decide="${esc(c.address)}">${opts}</select>${c.decision_note ? `<div class="small muted">${esc(c.decision_note)}</div>` : ""}`;
-}
+
+// ---- candidates ---------------------------------------------------------------------------------
 async function loadCandidates() {
   const q = new URLSearchParams();
-  const st = $("#f-status").value, de = $("#f-decision").value;
-  if (st) q.set("status", st); if (de) q.set("decision", de);
-  const profSel = $("#f-profile"); if (profSel.selectedIndex === 1) q.set("profile", ""); if (profSel.selectedIndex === 2) q.set("profile", "market-maker-like");
+  if ($("#f-checked").value) q.set("status", $("#f-checked").value);
+  if ($("#f-decision").value) q.set("decision", $("#f-decision").value);
+  const type = $("#f-type").value;
   const [rows, counts] = await Promise.all([api("/api/candidates?" + q), api("/api/candidates/counts")]);
-  $("#counts").innerHTML = `${counts.total} candidates · ${counts.new_24h} new in 24h · ` +
-    Object.entries(counts.by_status).map(([k, v]) => `${k} ${v}`).join(" · ") +
-    ` · roles: ` + Object.entries(counts.by_role || {}).map(([k, v]) => `${k} ${v}`).join(", ");
-  const evalOnly = $("#f-evaluated-only").checked;
-  $("#cands tbody").innerHTML = rows.filter(c => !evalOnly || c.status === "evaluated").map(c => `<tr>
-    <td><input type="checkbox" data-sel="${esc(c.address)}" ${selected.has(c.address) ? "checked" : ""}></td>
-    <td><a href="#wallet/${esc(c.address)}"><code>${esc(short(c.address))}</code></a><div>${roleBadges(c)}</div><div class="small muted">first ${ago(c.first_seen_ms)}</div></td>
-    <td>${whyText(c.why_entered)}${linkText(c)}</td>
-    <td>${stateCell(c)}</td>
-    <td class="small"><b>${c.priority}</b> ${esc(c.priority_reasons)}</td>
-    ${t1Cells(c.tier1)}${t2Cells(c.tier2, c.approved)}
-    <td>${decisionCell(c)}</td>
-    <td>${c.status !== "evaluating" ? `<button class="tiny secondary" data-queue="${esc(c.address)}">Evaluate next</button>` : ""}</td>
-  </tr>`).join("") || `<tr><td colspan="17" class="muted">No candidates match. Run the stream / vault import, or add one manually.</td></tr>`;
+  const bs = counts.by_status || {};
+  $("#counts").textContent = `${counts.total.toLocaleString()} candidates · ${bs.evaluated || 0} fully checked · ${bs.queued || 0} waiting in the queue · ${(bs.tier1_pending || 0) + (bs.new || 0)} not checked yet · ${bs.no_perp_fills || 0} can't be checked`;
+  const visible = rows.filter(c => !type || (type === "wallet" ? !c.roles.length || c.roles.every(r => r === "personal_wallet") : c.roles.includes(type)));
+  $("#cards").innerHTML = visible.map(card).join("") || `<div class="muted">No candidates match these filters.</div>`;
 }
-$("#cands").addEventListener("change", async ev => {
+function card(c) {
+  const s = c.summary, p = s.performance, est = p.basis === "estimate";
+  return `<article class="card">
+    <div class="who">
+      <div><label><input type="checkbox" data-sel="${esc(c.address)}" ${selected.has(c.address) ? "checked" : ""}> <span class="title">${esc(s.identity.title)}</span></label>
+        <a class="addr" href="#wallet/${esc(c.address)}"><code>${esc(short(c.address))}</code> · open</a></div>
+      <div class="small muted">${esc(s.identity.sentence)}</div>
+    </div>
+    <div class="block"><h4>Performance <span class="est-tag">${est ? "estimate" : p.basis === "trades" ? "from public trades" : ""}</span></h4>
+      ${strip(p.series, est)}
+      <p>${!p.series.length ? `<span class="muted">${esc(p.note || "")}</span>` : `Net result over ${p.months_active} month${p.months_active === 1 ? "" : "s"}: <span class="net">${money(p.net_total)}</span>`}</p></div>
+    <div class="block"><h4>Consistency &amp; concentration</h4><p>${consistencyText(s)}</p><p>${concentrationText(s)}</p></div>
+    <div class="block"><h4>Evidence</h4><p>${esc(s.evidence.headline)}.</p><p class="small muted">${esc(s.evidence.points[1] || s.evidence.points[0] || "")}</p></div>
+    <div class="next"><div><b>Next:</b> ${esc(s.next_step.headline)} ${s.next_step.detail ? `<span class="muted small">${esc(s.next_step.detail)}</span>` : ""}${s.next_step.decision ? ` · <b>${esc(s.next_step.decision)}</b>` : ""}</div>${actionsFor(c)}</div>
+    <details class="more" style="grid-column:1 / -1"><summary>More detail</summary><div class="inner">
+      <h3>How it entered</h3>${whyText(c.why_entered)}
+      <h3>Queue order (not quality)</h3><div>priority ${c.priority} — ${esc(c.priority_reasons)}</div>
+      <h3>All evidence points</h3><ul>${s.evidence.points.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
+      <h3>Tier 1 · estimate from the exchange's weekly summary</h3>${metricsDl(c.tier1)}
+      <h3>Tier 2 · from public trades</h3>${metricsDl(c.tier2)}
+      <h3>Approved labels</h3>${c.approved ? `<dl><dt>repeatability</dt><dd>${esc(c.approved.repeatability)}</dd><dt>early edge</dt><dd>${esc(c.approved.early_edge)}</dd><dt>velocity</dt><dd>${esc(c.approved.velocity)}</dd><dt>months with Impact %</dt><dd>${esc(c.approved.months_with_impact_pct)}</dd><dt>flags</dt><dd>${esc((c.approved.flags || []).join("; ") || "none")}</dd></dl>` : `<div class="muted">no approved report yet</div>`}
+      <h3>Record</h3><dl><dt>status</dt><dd>${esc(c.status)}</dd><dt>evidence level (stored)</dt><dd>${esc(c.evidence_level)}</dd><dt>roles</dt><dd>${esc(c.roles.join(", ") || "—")}</dd><dt>profile</dt><dd>${esc(c.profile || "—")}</dd><dt>first seen</dt><dd>${when(c.first_seen_ms)}</dd><dt>last seen</dt><dd>${when(c.last_seen_ms)}</dd>${c.last_error ? `<dt>last error</dt><dd>${esc(c.last_error)}</dd>` : ""}</dl>
+    </div></details>
+  </article>`;
+}
+$("#cards").addEventListener("change", async ev => {
   const sel = ev.target.closest("input[data-sel]");
   if (sel) { sel.checked ? selected.add(sel.dataset.sel) : selected.delete(sel.dataset.sel); return; }
   const d = ev.target.closest("select[data-decide]");
@@ -119,98 +151,185 @@ $("#cands").addEventListener("change", async ev => {
     catch (e) { toast(e.message, true); }
   }
 });
-$("#cands").addEventListener("click", async ev => {
+$("#cards").addEventListener("click", async ev => {
   const q = ev.target.closest("button[data-queue]"), u = ev.target.closest("button[data-unscreen]");
   try {
-    if (q) { await api(`/api/candidates/${q.dataset.queue}/queue`, {method: "POST"}); toast("queued for the next run (counts against the Tier-2 cap)"); loadCandidates(); }
-    if (u) { await api(`/api/candidates/${u.dataset.unscreen}/unscreen`, {method: "POST"}); toast("screen reversed"); loadCandidates(); }
+    if (q) { await api(`/api/candidates/${q.dataset.queue}/queue`, {method: "POST"}); toast("Queued for the next run (counts against the daily full-check cap)"); loadCandidates(); }
+    if (u) { await api(`/api/candidates/${u.dataset.unscreen}/unscreen`, {method: "POST"}); toast("Reversed"); loadCandidates(); }
   } catch (e) { toast(e.message, true); }
 });
-["#f-status", "#f-decision", "#f-profile", "#f-evaluated-only"].forEach(s => ($(s).onchange = loadCandidates));
+["#f-checked", "#f-type", "#f-decision"].forEach(s => ($(s).onchange = loadCandidates));
 $("#reload").onclick = loadCandidates;
 $("#add-manual").onsubmit = async ev => {
   ev.preventDefault(); const f = new FormData(ev.target);
-  try { await api("/api/candidates", {method: "POST", body: JSON.stringify({address: f.get("address"), note: f.get("note")})}); ev.target.reset(); toast("added"); loadCandidates(); }
+  try { await api("/api/candidates", {method: "POST", body: JSON.stringify({address: f.get("address"), note: f.get("note")})}); ev.target.reset(); toast("Added"); loadCandidates(); }
   catch (e) { toast(e.message, true); }
 };
 
-// ---- wallet -----------------------------------------------------------------------------------
-function dl(obj, keys) {
-  return "<dl>" + keys.map(([k, label, fmt]) => `<dt>${esc(label)}</dt><dd>${fmt ? fmt(obj[k]) : esc(obj[k] ?? "—")}</dd>`).join("") + "</dl>";
-}
-const METRIC_KEYS = [["months_active", "active months"], ["months_spanned", "months spanned"], ["activity_ratio", "activity ratio"],
-  ["positive_month_share", "positive-month share", pct], ["best_month_share", "best-month share of gains", pct], ["best_month_share_note", "share note"],
-  ["gains_total", "gains $", money], ["losses_total", "losses $", money], ["net_total", "net $", money], ["worst_month", "worst month $", money],
-  ["max_drawdown_usd", "max drawdown $", money], ["drawdown_now_usd", "drawdown now $", money], ["recent_3m_net", "last 3 months $", money], ["prior_net", "earlier months $", money],
-  ["round_trips_total", "closed round trips"], ["round_trips_per_active_month", "round trips / active month"], ["evidence_level", "evidence"], ["evidence_note", "evidence note"]];
+// ---- wallet page --------------------------------------------------------------------------------
 async function loadWallet(addr) {
-  let c; try { c = await api(`/api/candidates/${addr}`); } catch (e) { return toast(e.message, true); }
-  $("#w-title").innerHTML = `<code>${esc(addr)}</code> ${roleBadges(c)} ${badge(c.status, "warn")} ${badge("evidence: " + c.evidence_level, c.evidence_level === "adequate" ? "ok" : "warn")} ${c.profile ? badge(c.profile, "warn") : ""}`;
-  $("#w-why").innerHTML = whyText(c.why_entered) + linkText(c) + `<div class="small muted">why next: <b>${c.priority}</b> ${esc(c.priority_reasons)}</div>` +
-    (c.performance_scope === "vault" ? `<div class="banner">This is a <b>vault</b>: every figure below is the pooled account's performance, not its leader's personal trading.</div>` : "") +
-    ((c.roles || []).includes("vault_leader") && c.performance_scope !== "vault" ? `<div class="banner">This address <b>leads a vault</b>. Its Tier-1 series may include vault-derived P&L and is not credited as a personal track record. Its own trading, if any, is judged only from its own perp fills.</div>` : "");
-  $("#w-decide").innerHTML = decisionCell(c) + ` <button class="tiny secondary" id="w-queue">Evaluate next</button>`;
-  $("#w-decide select").onchange = async ev => {
-    const note = ev.target.value === "undecided" ? "" : (prompt(`Note for "${ev.target.value}" (optional):`, c.decision_note || "") ?? "");
-    try { await api("/api/candidates/decide", {method: "POST", body: JSON.stringify({address: addr, decision: ev.target.value, note})}); toast("saved"); loadWallet(addr); } catch (e) { toast(e.message, true); }
-  };
-  $("#w-queue").onclick = async () => { try { await api(`/api/candidates/${addr}/queue`, {method: "POST"}); toast("queued"); } catch (e) { toast(e.message, true); } };
-  $("#w-t1").innerHTML = c.tier1 ? `<div class="small muted">${esc(c.tier1.proxy_note)} · fetched ${ago(c.tier1_fetched_ms)}</div>` +
-    dl(c.tier1, [["account_age_weeks", "account age (weeks)"], ["account_value_usd", "account value $ (all dexes)", money], ["lifetime_volume_usd", "lifetime volume $", money], ...METRIC_KEYS.filter(k => !k[0].startsWith("round_trips"))])
-    : `<div class="muted">not fetched yet</div>`;
-  $("#w-t2").innerHTML = c.tier2 ? `<div class="small muted">from public fills, approved Net P&L and trade definitions · computed ${ago(c.tier2_computed_ms)}</div>` + dl(c.tier2, METRIC_KEYS)
-    : `<div class="muted">not evaluated yet — queue it, or wait for the next run</div>`;
-  const rep = c.report;
-  $("#w-months").innerHTML = rep ? `<table><thead><tr><th>month</th><th>data</th><th>fills</th><th>trades</th><th>win%</th><th>net $</th><th>impact %</th><th>status</th><th>unrealised $</th><th>notes</th></tr></thead><tbody>` +
-    rep.months.map(m => `<tr><td>${m.month}</td><td>${m.data_status}</td><td class="num">${m.fills}</td><td class="num">${m.trades}</td><td class="num">${m.win_rate == null ? "—" : pct(m.win_rate)}</td>
-      <td class="num">${money(m.net_pnl)}</td><td class="num">${m.impact_pct == null ? "—" : (m.impact_pct * 100).toFixed(2)}</td><td>${esc(m.impact_status)}</td><td class="num">${money(m.unrealised_pnl)}</td><td class="small muted">${esc((m.notes || []).join("; "))}</td></tr>`).join("") +
-    `</tbody></table><div class="small muted">flags: ${(rep.flags || []).map(f => badge(f, "warn")).join(" ") || "none"} · report computed ${ago(c.report_computed_ms)}</div>`
-    : `<div class="muted">no approved report yet (Tier 2 not run)</div>`;
-  let tv = null; try { tv = await api(`/api/candidates/${addr}/trades?limit=200`); } catch (e) {}
-  if (!tv) { $("#w-banner").innerHTML = "No public fills held for this wallet yet — the trade view appears after evaluation."; ["#w-rts", "#w-pos", "#w-fills"].forEach(s => ($(s).innerHTML = "")); }
-  else {
-    const b = tv.banner;
-    $("#w-banner").innerHTML = `<b>What these trades are:</b> ${esc(b.source)}, <b>${when(b.fills_from_ms)} → ${when(b.fills_to_ms)}</b>, ${b.perp_fills} perp fills · completeness <b>${esc(b.completeness)}</b> · ${esc(b.scope)} · ${esc(b.reconciliation || "live reconciliation not recorded")} · <i>${esc(b.pnl_caption)}</i>` +
-      (b.coverage_notes.length ? `<div class="small">${b.coverage_notes.map(esc).join(" · ")}</div>` : "");
-    $("#w-rts").innerHTML = `<table><thead><tr><th>coin</th><th>dir</th><th>opened</th><th>closed</th><th>status</th><th>fills</th><th>realised $</th><th>fees $</th><th>net $</th><th></th></tr></thead><tbody>` +
-      tv.round_trips.slice(0, 300).map(r => `<tr><td>${esc(r.coin)}</td><td>${r.direction > 0 ? "long" : "short"}</td><td class="small">${when(r.open_ms)}</td><td class="small">${when(r.close_ms)}</td><td>${esc(r.status)}</td><td class="num">${r.fills}</td><td class="num">${money(r.closed_pnl)}</td><td class="num">${money(-r.fees)}</td><td class="num">${money(r.net_pnl)}</td><td class="small muted">${r.opened_before_data ? "opened before data" : ""}</td></tr>`).join("") + `</tbody></table>`;
-    $("#w-pos").innerHTML = tv.open_positions.length ? `<table><thead><tr><th>coin</th><th>size</th><th>avg entry</th><th>mark</th></tr></thead><tbody>` +
-      tv.open_positions.map(p => `<tr><td>${esc(p.coin)}</td><td class="num">${p.size}</td><td class="num">${p.entry_known ? p.avg_entry : '<span class="muted">unknown (entry before data)</span>'}</td><td class="num">${p.mark ?? "—"}</td></tr>`).join("") + `</tbody></table>` : `<div class="muted">flat</div>`;
-    $("#w-fills-n").textContent = `showing ${tv.fills.length} of ${tv.fills_total}, newest first`;
-    $("#w-fills").innerHTML = `<table><thead><tr><th>time</th><th>coin</th><th>dir</th><th>side</th><th>px</th><th>sz</th><th>startPosition</th><th>closedPnl</th><th>fee</th><th>tid</th></tr></thead><tbody>` +
-      tv.fills.map(f => `<tr><td class="small">${when(f.time_ms)}</td><td>${esc(f.coin)}</td><td>${esc(f.dir)}</td><td>${f.side}</td><td class="num">${f.px}</td><td class="num">${f.sz}</td><td class="num">${f.start_position}</td><td class="num">${money(f.closed_pnl)}</td><td class="num">${f.fee}</td><td class="small muted">${f.tid}</td></tr>`).join("") + `</tbody></table>`;
+  let c; try { c = await api(`/api/candidates/${addr}`); } catch (e) {
+    let w; try { w = await api(`/api/wallets/${addr}`); } catch (e2) { return toast(e.message, true); }
+    return renderTrackedWallet(addr, w);
   }
-  $("#w-events").innerHTML = `<table><thead><tr><th>time</th><th>kind</th><th>from</th><th>to</th><th>actor</th><th>detail</th></tr></thead><tbody>` +
-    c.events.map(e => `<tr><td class="small">${when(e.time_ms)}</td><td>${esc(e.kind)}</td><td>${esc(e.from_value)}</td><td>${esc(e.to_value)}</td><td>${esc(e.actor)}</td><td class="small muted">${esc(e.detail)}</td></tr>`).join("") + `</tbody></table>`;
+  const s = c.summary, p = s.performance, est = p.basis === "estimate", d = s.dependability;
+  const links = c.links || {as_vault: [], as_leader: []};
+  const linkHtml = [...links.as_vault.map(v => `Managed by <a href="#wallet/${esc(v.leader)}"><code>${esc(short(v.leader))}</code></a>${v.followers != null ? ` · ${v.followers} depositors` : ""}${v.leader_fraction != null ? ` · manager holds ${Math.round(v.leader_fraction * 100)}%` : ""}`),
+                    ...links.as_leader.map(v => `Manages vault <a href="#wallet/${esc(v.vault)}"><code>${esc(v.name || short(v.vault))}</code></a>`)].map(x => `<div class="small">${x}</div>`).join("");
+  $("#w-summary").innerHTML = `
+    <div class="lead">${esc(s.identity.title)} <code>${esc(short(addr))}</code></div>
+    <p>${esc(s.identity.sentence)}</p>${linkHtml}
+    <div class="summary-grid">
+      <div class="full"><h3>How it has performed <span class="est-tag muted small">${est ? "— estimate from the exchange's weekly summary" : p.basis === "trades" ? "— based on its public trades" : ""}</span></h3>
+        ${chart(p.series, est)}
+        <p>${!p.series.length ? esc(p.note || "") : `<span class="stat">Net result: <b>${money(p.net_total)}</b> over ${p.months_active} completed month${p.months_active === 1 ? "" : "s"}</span><span class="stat">Best month: <b>${money(p.best_month)}</b></span><span class="stat">Worst month: <b>${money(p.worst_month)}</b></span>`}</p></div>
+      <div><h3>How dependable it looks</h3>
+        <p>${consistencyText(s)}</p><p>${concentrationText(s)}</p>
+        <p>${d.max_drawdown_usd == null ? `<span class="muted">Largest drop from a peak: not available.</span>` : `Largest drop from a peak (the "drawdown"): <b>${usd(d.max_drawdown_usd)}</b>${d.drawdown_now_usd > 0 ? `; currently <b>${usd(d.drawdown_now_usd)}</b> below its best point.` : "; currently at or near its best point."}`}</p>
+        <p class="muted small">The current month is not counted until it ends.</p></div>
+      <div><h3>What the evidence does and doesn't tell us</h3><ul class="limits">${s.evidence.points.map(x => `<li>${esc(x)}</li>`).join("") || "<li>No evidence yet.</li>"}</ul></div>
+      <div class="full"><h3>What happens next</h3><p><b>${esc(s.next_step.headline)}</b> ${s.next_step.detail ? esc(s.next_step.detail) : ""}${s.next_step.decision ? ` · ${esc(s.next_step.decision)}` : ""}</p>${actionsFor(c)}</div>
+    </div>`;
+  $("#w-summary").querySelector("select[data-decide]").onchange = async ev => {
+    const note = ev.target.value === "undecided" ? "" : (prompt(`Note for "${ev.target.value}" (optional):`, c.decision_note || "") ?? "");
+    try { await api("/api/candidates/decide", {method: "POST", body: JSON.stringify({address: addr, decision: ev.target.value, note})}); toast("Saved"); loadWallet(addr); } catch (e) { toast(e.message, true); }
+  };
+  const qb = $("#w-summary").querySelector("button[data-queue]"); if (qb) qb.onclick = async () => { try { await api(`/api/candidates/${addr}/queue`, {method: "POST"}); toast("Queued"); loadWallet(addr); } catch (e) { toast(e.message, true); } };
+  const ub = $("#w-summary").querySelector("button[data-unscreen]"); if (ub) ub.onclick = async () => { try { await api(`/api/candidates/${addr}/unscreen`, {method: "POST"}); toast("Reversed"); loadWallet(addr); } catch (e) { toast(e.message, true); } };
+
+  // ---- More detail: every existing table and exact figure, unchanged
+  let tv = null; try { tv = await api(`/api/candidates/${addr}/trades?limit=200`); } catch (e) {}
+  const rep = c.report;
+  $("#w-detail").innerHTML = `
+    <h3>How it entered</h3>${whyText(c.why_entered)}<div class="small muted">queue priority ${c.priority} (order only, not quality) — ${esc(c.priority_reasons)}</div>
+    <h3>Tier 1 · estimate from the exchange's weekly summary ${c.tier1_fetched_ms ? `<span class="muted small">(fetched ${ago(c.tier1_fetched_ms)})</span>` : ""}</h3>${metricsDl(c.tier1)}
+    <h3>Tier 2 · from public trades ${c.tier2_computed_ms ? `<span class="muted small">(computed ${ago(c.tier2_computed_ms)})</span>` : ""}</h3>${metricsDl(c.tier2)}
+    <h3>Approved monthly table</h3>${rep ? `<div class="scroll"><table><thead><tr><th>month</th><th>data</th><th>fills</th><th>complete trades</th><th>win %</th><th>net $</th><th>impact % (gain vs money at risk)</th><th>impact status</th><th>unrealised $</th><th>notes</th></tr></thead><tbody>` +
+      rep.months.map(m => `<tr><td>${m.month}</td><td>${m.data_status}</td><td class="num">${m.fills}</td><td class="num">${m.trades}</td><td class="num">${m.win_rate == null ? "—" : pct(m.win_rate)}</td><td class="num">${money(m.net_pnl)}</td><td class="num">${m.impact_pct == null ? "—" : (m.impact_pct * 100).toFixed(2)}</td><td>${esc(m.impact_status)}</td><td class="num">${money(m.unrealised_pnl)}</td><td class="small muted">${esc((m.notes || []).join("; "))}</td></tr>`).join("") +
+      `</tbody></table></div><div class="small muted">approved labels: repeatability ${esc(rep.repeatability?.label)}, early edge ${esc(rep.early_edge?.label)}, velocity ${esc(rep.velocity?.label)}; flags: ${(rep.flags || []).map(esc).join("; ") || "none"}; report computed ${ago(c.report_computed_ms)}</div>` : `<div class="muted">no approved report yet (full check not run)</div>`}
+    ${tv ? `<h3>Trades</h3><div class="banner"><b>What these trades are:</b> ${esc(tv.banner.source)}, ${when(tv.banner.fills_from_ms)} → ${when(tv.banner.fills_to_ms)}, ${tv.banner.perp_fills} perp fills · completeness <b>${esc(tv.banner.completeness)}</b> · ${esc(tv.banner.scope)} · ${esc(tv.banner.reconciliation || "live reconciliation not recorded")} · <i>${esc(tv.banner.pnl_caption)}</i>${tv.banner.coverage_notes.length ? `<div class="small">${tv.banner.coverage_notes.map(esc).join(" · ")}</div>` : ""}</div>
+      <h3>Complete trades (round trips)</h3><div class="scroll"><table><thead><tr><th>coin</th><th>direction</th><th>opened</th><th>closed</th><th>status</th><th>fills</th><th>realised $</th><th>fees $</th><th>net $</th><th></th></tr></thead><tbody>${tv.round_trips.slice(0, 300).map(r => `<tr><td>${esc(r.coin)}</td><td>${r.direction > 0 ? "long" : "short"}</td><td class="small">${when(r.open_ms)}</td><td class="small">${when(r.close_ms)}</td><td>${esc(r.status)}</td><td class="num">${r.fills}</td><td class="num">${money(r.closed_pnl)}</td><td class="num">${money(-r.fees)}</td><td class="num">${money(r.net_pnl)}</td><td class="small muted">${r.opened_before_data ? "opened before our data starts" : ""}</td></tr>`).join("")}</tbody></table></div>
+      <h3>Open positions</h3>${tv.open_positions.length ? `<table><thead><tr><th>coin</th><th>size</th><th>average entry</th><th>mark</th></tr></thead><tbody>${tv.open_positions.map(p => `<tr><td>${esc(p.coin)}</td><td class="num">${p.size}</td><td class="num">${p.entry_known ? p.avg_entry : '<span class="muted">unknown (entry before data)</span>'}</td><td class="num">${p.mark ?? "—"}</td></tr>`).join("")}</tbody></table>` : `<div class="muted">none open</div>`}
+      <h3>Raw fills <span class="muted small">showing ${tv.fills.length} of ${tv.fills_total}, newest first</span></h3><div class="scroll"><table><thead><tr><th>time</th><th>coin</th><th>dir</th><th>side</th><th>px</th><th>sz</th><th>startPosition</th><th>closedPnl</th><th>fee</th><th>tid</th></tr></thead><tbody>${tv.fills.map(f => `<tr><td class="small">${when(f.time_ms)}</td><td>${esc(f.coin)}</td><td>${esc(f.dir)}</td><td>${f.side}</td><td class="num">${f.px}</td><td class="num">${f.sz}</td><td class="num">${f.start_position}</td><td class="num">${money(f.closed_pnl)}</td><td class="num">${f.fee}</td><td class="small muted">${f.tid}</td></tr>`).join("")}</tbody></table></div>` : `<h3>Trades</h3><div class="muted">No public trades held for this address yet — they are fetched during the full check.</div>`}
+    <h3>History</h3><div class="scroll"><table><thead><tr><th>time</th><th>kind</th><th>from</th><th>to</th><th>by</th><th>detail</th></tr></thead><tbody>${c.events.map(e => `<tr><td class="small">${when(e.time_ms)}</td><td>${esc(e.kind)}</td><td>${esc(e.from_value)}</td><td>${esc(e.to_value)}</td><td>${esc(e.actor)}</td><td class="small muted">${esc(e.detail)}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
-// ---- compare ----------------------------------------------------------------------------------
+
+// A wallet tracked since before discovery (added by hand): no candidate record, only its approved report.
+function renderTrackedWallet(addr, w) {
+  const rep = w.report || {}, r = rep.repeatability || {}, isum = rep.impact_summary || {};
+  $("#w-summary").innerHTML = `<div class="lead">Tracked wallet <code>${esc(short(addr))}</code></div>
+    <p>Added by hand before discovery existed; it is not a discovery. Figures come from its public trades.</p>
+    <p>Net result over ${isum.active_months ?? "—"} active months: ${money(isum.total_net_pnl_usd)} · measured months (Impact %): <b>${r.calculable_months ?? 0}</b> of 6 needed · approved label: <b>${esc(r.label || "—")}</b> <span class="muted">(${esc(r.reason || "")})</span></p>
+    <p class="muted small">Decisions (shortlist / watch / reject) are only available for wallets in the discovery pool; add this address on the Pool page to use them.</p>`;
+  $("#w-detail").innerHTML = monthTable(rep) + `<div class="small muted">flags: ${(rep.flags || []).map(esc).join("; ") || "none"}; report computed ${ago(w.computed_ms)}</div>`;
+}
+function monthTable(rep) {
+  if (!rep || !rep.months) return `<div class="muted">no approved report yet (full check not run)</div>`;
+  return `<h3>Approved monthly table</h3><div class="scroll"><table><thead><tr><th>month</th><th>data</th><th>fills</th><th>complete trades</th><th>win %</th><th>net $</th><th>impact % (gain vs money at risk)</th><th>impact status</th><th>unrealised $</th><th>notes</th></tr></thead><tbody>` +
+    rep.months.map(m => `<tr><td>${m.month}</td><td>${m.data_status}</td><td class="num">${m.fills}</td><td class="num">${m.trades}</td><td class="num">${m.win_rate == null ? "—" : pct(m.win_rate)}</td><td class="num">${money(m.net_pnl)}</td><td class="num">${m.impact_pct == null ? "—" : (m.impact_pct * 100).toFixed(2)}</td><td>${esc(m.impact_status)}</td><td class="num">${money(m.unrealised_pnl)}</td><td class="small muted">${esc((m.notes || []).join("; "))}</td></tr>`).join("") + `</tbody></table></div>`;
+}
+
+// ---- Wallet Manager -----------------------------------------------------------------------------
+const IMPROVES = {collection: "Normal data collection", fix: "Code / data fix", decision: "Your decision", none: "Cannot improve"};
+function mstrip(months) {
+  if (!months || !months.length) return `<div class="muted small">no monthly results yet</div>`;
+  const W = 360, H = 44, n = months.length, bw = Math.max(2, Math.floor(W / n) - 1);
+  const max = Math.max(...months.map(m => Math.abs(m[1])), 1e-9), mid = H / 2;
+  const bars = months.map(([mo, v, st, ip], i) => {
+    const h = Math.max(1, Math.abs(v) / max * (mid - 2)), x = i * (W / n), y = v >= 0 ? mid - h : mid, measured = st === "ok" || st === "approximate";
+    return `<rect class="bar ${v >= 0 ? "up" : "down"} ${measured ? "" : "faint"}" x="${x}" y="${y}" width="${bw}" height="${h}"><title>${esc(monthName(mo))}: ${esc(usd(v))}${measured ? ` · Impact ${(ip * 100).toFixed(2)}%${st === "approximate" ? " (approximate)" : ""}` : ` · not measurable (${esc(st)})`}</title></rect>`;
+  }).join("");
+  return `<svg class="strip" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="monthly results"><line class="axis" x1="0" x2="${W}" y1="${mid}" y2="${mid}"/>${bars}</svg>
+    <div class="muted small">Solid bars = months with a measurable Impact %; faint = months that count in dollars only.</div>`;
+}
+function fitHtml(f) {
+  const pill = f.status !== "ok" ? `<span class="pill">${esc(f.status === "pending_assets" ? "waiting for asset list" : f.status === "no_equity" ? "enter equity" : "no recent trades")}</span>`
+    : `<span class="pill ${f.band === "most" ? "ok" : f.band === "about half" ? "warn" : "bad"}">${esc(f.band)} copyable</span>${f.small_sample ? `<span class="pill warn">small sample</span>` : ""}`;
+  return `<h4>Equity fit ${pill}</h4><p>${esc(f.text)}</p><p class="muted small">${esc(f.caveat)}${f.status === "ok" ? ` Window: last ${f.window_days} days to ${when(f.to_ms)}; asset list from ${when(f.assets_fetched_ms)}.` : ""}</p>`;
+}
+function mrow(r, showRank) {
+  const ev = r.evidence;
+  const decide = r.candidate ? `<label class="small muted">My decision <select data-mdecide="${esc(r.address)}">${["undecided", "shortlisted", "watching", "rejected"].map(d => `<option ${r.decision === d ? "selected" : ""}>${d}</option>`).join("")}</select></label>` : `<span class="small muted">decisions available once it is in the pool</span>`;
+  return `<article class="mrow">
+    <div class="head"><div>${showRank && r.rank ? `<span class="rank">#${r.rank}${r.tied ? "=" : ""}</span>` : ""}<b>${esc(r.title)}</b> <a href="#wallet/${esc(r.address)}"><code>${esc(short(r.address))}</code></a> <span class="muted small">· ${esc(r.origin)}${r.status ? ` · ${esc(r.status)}` : ""}</span></div>
+      <div class="small muted">${r.rank_note ? esc(r.rank_note) : ""}</div></div>
+    ${r.vault_note ? `<div class="vault">${esc(r.vault_note)}</div>` : ""}
+    <div><h4>Profitability (from its trades)</h4>${mstrip(r.months)}
+      <p>Net result: <b>${money(ev.net_total_usd)}</b> over ${ev.active_months ?? "—"} active months${ev.median_pct != null ? ` · median monthly Impact <b>${ev.median_pct >= 0 ? "+" : ""}${ev.median_pct.toFixed(2)}%</b> over ${ev.calculable_months} measured months` : ` · <span class="muted">no month has a measurable Impact % yet</span>`}</p></div>
+    <div><h4>Repeatability (approved label)</h4><p><b>${esc(ev.label || "—")}</b> — ${esc(ev.label_reason || "")}</p>
+      <p class="small">Measured months: <b>${ev.calculable_months}</b> of ${6} needed${ev.approximate_months ? ` (${ev.approximate_months} approximate)` : ""}${ev.positive_months != null && ev.calculable_months ? ` · positive in ${ev.positive_months} of ${ev.calculable_months}` : ""}</p>
+      <h4>Evidence quality</h4>${ev.limitations.length ? `<ul class="small">${ev.limitations.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="small">No limitations recorded.</p>`}</div>
+    <div>${fitHtml(r.fit)}</div>
+    <div class="why"><b>Why it is here:</b> ${esc(r.reason)}</div>
+    <div class="foot">${decide}<a class="button tiny secondary" href="#wallet/${esc(r.address)}">Full evidence</a></div>
+  </article>`;
+}
+async function loadManager() {
+  const v = await api("/api/manager");
+  const st = v.status, eq = v.equity;
+  $("#equity-note").innerHTML = eq.value == null ? `<span class="pill warn">no equity entered yet</span>` : `Current: <b>$${Math.round(eq.value).toLocaleString()}</b> (entered ${when(eq.time_ms)})${eq.history.length > 1 ? ` · ${eq.history.length} entries kept` : ""}`;
+  $("#m-status").innerHTML = `<b>${st.candidates.toLocaleString()}</b> wallets found · <b>${st.evaluated}</b> fully checked (${st.evaluated_individual} individual, ${st.evaluated - st.evaluated_individual} vaults) · <b>${st.queued.toLocaleString()}</b> waiting · ${st.no_perp_fills} cannot be checked (no trades of their own).<br>
+    <b>${st.recommended}</b> meet the approved bar (${st.bar_months} measured months, sustained). ${st.reports} wallets have a full report (${st.individual_reports} individual, ${st.vault_reports} vaults). Evidence last updated ${ago(st.evidence_updated_ms)}; the daily job runs ${st.tier2_cap} full checks a day.
+    ${st.fit_ready ? `Asset list for equity fit from ${when(st.asset_universe_ms)}.` : `<span class="pill warn">equity fit pending: the asset list arrives with the next scheduled ingest</span>`}`;
+  const S = v.sections, V = v.vaults;
+  $("#m-rec-count").textContent = S.recommended.length; $("#m-prom-count").textContent = S.promising.length;
+  $("#m-exc-count").textContent = S.excluded.length; $("#m-rej-count").textContent = S.rejected.length;
+  $("#m-vault-count").textContent = V.would_qualify.length + V.promising.length + V.excluded.length + V.rejected.length;
+  $("#m-recommended").innerHTML = S.recommended.map(r => mrow(r, true)).join("") || `<div class="panel"><b>0 — nobody meets the approved bar yet.</b> The bar is ${st.bar_months} measured months with a sustained pattern; no definition has been lowered to fill this list. The closest candidates are below, each with what it is missing.</div>`;
+  $("#m-promising").innerHTML = S.promising.map(r => mrow(r, false)).join("") || `<div class="muted">None.</div>`;
+  $("#m-vault-note").textContent = v.vault_note;
+  $("#m-vaults").innerHTML = (V.would_qualify.length ? `<h3>Would qualify on evidence (blocked pending the vault-flow decision)</h3>` + V.would_qualify.map(r => mrow(r, true)).join("") : "") +
+    `<h3>Not yet qualified</h3>` + (V.promising.map(r => mrow(r, false)).join("") || `<div class="muted">None.</div>`) +
+    (V.excluded.length ? `<h3>Excluded</h3>` + V.excluded.map(r => mrow(r, false)).join("") : "") + (V.rejected.length ? `<h3>You rejected</h3>` + V.rejected.map(r => mrow(r, false)).join("") : "");
+  $("#m-excluded").innerHTML = S.excluded.map(r => mrow(r, false)).join("") || `<div class="muted">None.</div>`;
+  $("#m-rejected").innerHTML = S.rejected.map(r => mrow(r, false)).join("") || `<div class="muted">None.</div>`;
+  $("#m-bottlenecks").innerHTML = `<table class="bott"><thead><tr><th>Blocker</th><th>Wallets affected</th><th>What is missing</th><th>How it improves</th><th>Next action</th></tr></thead><tbody>` +
+    v.bottlenecks.map(b => `<tr><td><b>${esc(b.blocker)}</b><div class="small muted">${esc(b.detail)}</div></td><td class="num">${b.affected}</td><td>${esc(b.missing)}</td><td class="by"><span class="pill ${b.improves_by === "decision" ? "warn" : b.improves_by === "none" ? "bad" : "ok"}">${esc(IMPROVES[b.improves_by] || b.improves_by)}</span></td><td class="small">${esc(b.action)}</td></tr>`).join("") + `</tbody></table>`;
+}
+$("#equity-form").onsubmit = async ev => {
+  ev.preventDefault();
+  const value = new FormData(ev.target).get("value");
+  try { await api("/api/equity", {method: "POST", body: JSON.stringify({value})}); ev.target.reset(); toast(`Equity saved: $${Number(value).toLocaleString()}`); loadManager(); }
+  catch (e) { toast(e.message, true); }
+};
+$("#view-manager").addEventListener("change", async ev => {
+  const d = ev.target.closest("select[data-mdecide]"); if (!d) return;
+  const note = d.value === "undecided" ? "" : (prompt(`Note for "${d.value}" (optional):`, "") ?? "");
+  try { await api("/api/candidates/decide", {method: "POST", body: JSON.stringify({address: d.dataset.mdecide, decision: d.value, note})}); toast(`${short(d.dataset.mdecide)} → ${d.value}`); loadManager(); }
+  catch (e) { toast(e.message, true); }
+});
+
+// ---- compare ------------------------------------------------------------------------------------
 async function loadCompare() {
   const addrs = [...selected];
-  if (!addrs.length) return ($("#cmp").innerHTML = `<div class="muted">Nothing selected.</div>`);
+  if (!addrs.length) return ($("#cmp").innerHTML = `<div class="muted">Nothing selected — tick candidates on the Candidates tab.</div>`);
   const rows = await api("/api/candidates/compare?addresses=" + addrs.join(","));
-  const metric = (r, basis, k, fmt) => { const m = r[basis]; if (!m) return "—"; const v = m[k]; return v == null ? "—" : (fmt ? fmt(v) : esc(v)); };
-  const lines = [["entity", r => roleBadges(r) + (r.performance_scope ? " " + badge("scope: " + r.performance_scope, r.performance_scope === "vault" ? "ok" : "") : "")],
-    ["status", r => badge(r.status, "warn") + " " + badge(r.evidence_level, r.evidence_level === "adequate" ? "ok" : "warn")],
-    ["decision", r => esc(r.decision)], ["why next", r => `<span class="small">${esc(r.priority_reasons)}</span>`],
-    ["— Tier 1 (proxy) —", () => ""], ["account age (weeks)", r => metric(r, "tier1", "account_age_weeks")], ["active months", r => metric(r, "tier1", "months_active")],
-    ["positive-month share", r => metric(r, "tier1", "positive_month_share", pct)], ["best-month share", r => metric(r, "tier1", "best_month_share", pct)], ["max drawdown $", r => metric(r, "tier1", "max_drawdown_usd", money)],
-    ["— Tier 2 (fills, approved) —", () => ""], ["active months", r => metric(r, "tier2", "months_active")], ["positive-month share", r => metric(r, "tier2", "positive_month_share", pct)],
-    ["best-month share", r => metric(r, "tier2", "best_month_share", pct)], ["closed round trips", r => metric(r, "tier2", "round_trips_total")], ["net $", r => metric(r, "tier2", "net_total", money)],
-    ["worst month $", r => metric(r, "tier2", "worst_month", money)], ["max drawdown $", r => metric(r, "tier2", "max_drawdown_usd", money)], ["last 3 months $", r => metric(r, "tier2", "recent_3m_net", money)],
-    ["repeatability (approved)", r => r.approved ? esc(r.approved.repeatability) : "—"], ["early edge (approved)", r => r.approved ? esc(r.approved.early_edge) : "—"], ["completeness", r => r.approved ? esc(r.approved.completeness) : "—"]];
+  const lines = [
+    ["What it is", r => `<b>${esc(r.summary.identity.title)}</b><div class="small muted">${esc(r.summary.identity.sentence)}</div>`],
+    ["Performance", r => strip(r.summary.performance.series, r.summary.performance.basis === "estimate") + `<div class="small">${esc(r.summary.performance.basis_label)}</div>`],
+    ["Net result", r => !r.summary.performance.series.length ? `<span class="muted">${esc(r.summary.performance.note || "")}</span>` : `${money(r.summary.performance.net_total)} over ${r.summary.performance.months_active} months`],
+    ["Consistency", r => consistencyText(r.summary)],
+    ["Concentration", r => concentrationText(r.summary)],
+    ["Largest drop from a peak", r => usd(r.summary.dependability.max_drawdown_usd)],
+    ["Evidence", r => `<ul class="limits small">${r.summary.evidence.points.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`],
+    ["Next", r => esc(r.summary.next_step.headline) + (r.summary.next_step.decision ? ` · ${esc(r.summary.next_step.decision)}` : "")],
+  ];
   $("#cmp").innerHTML = `<table><thead><tr><th></th>${rows.map(r => `<th><a href="#wallet/${esc(r.address)}"><code>${esc(short(r.address))}</code></a></th>`).join("")}</tr></thead><tbody>` +
-    lines.map(([label, fn]) => `<tr><th>${esc(label)}</th>${rows.map(r => `<td>${fn(r)}</td>`).join("")}</tr>`).join("") + `</tbody></table>`;
+    lines.map(([label, fn]) => `<tr><th>${esc(label)}</th>${rows.map(r => `<td>${fn(r)}</td>`).join("")}</tr>`).join("") +
+    `<tr><th>More detail</th>${rows.map(r => `<td><details><summary class="small">exact figures</summary>${metricsDl(r.tier2 || r.tier1)}</details></td>`).join("")}</tr></tbody></table>`;
 }
 
-// ---- runs -------------------------------------------------------------------------------------
+// ---- runs ---------------------------------------------------------------------------------------
 async function loadRuns() {
   const r = await api("/api/runs");
-  $("#runs").innerHTML = `<p>Today: Tier 1 <b>${r.today.tier1_done}</b> · Tier 2 <b>${r.today.tier2_done}</b> (caps are configured in the environment; a cap being hit is logged, never silent).</p>
-    <h3>Pipeline runs</h3><table><thead><tr><th>started</th><th>runtime</th><th>tier0</th><th>tier1</th><th>tier2</th><th>failures</th><th>API weight</th><th>backlog</th><th>cap hit</th></tr></thead><tbody>` +
-    r.pipeline_runs.map(x => `<tr><td class="small">${when(x.started_ms)}</td><td class="num">${x.detail.runtime_s ?? "—"}s</td><td class="num">${x.detail.tier0 ?? "—"}</td><td class="num">${x.detail.tier1 ?? "—"}</td><td class="num">${x.detail.tier2 ?? "—"}</td><td class="num">${x.failures}</td><td class="num">${x.api_weight}</td><td class="small">${esc(JSON.stringify(x.detail.backlog || {}))}</td><td>${x.cap_hit ? badge((x.detail.cap_hit || []).join(","), "warn") : ""}</td></tr>`).join("") +
-    `</tbody></table><h3>Stream runs</h3><table><thead><tr><th>started</th><th>ended</th><th>coins</th><th>frames</th><th>trades</th><th>sightings</th><th>reconnects</th><th>errors</th></tr></thead><tbody>` +
-    r.stream_runs.map(x => `<tr><td class="small">${when(x.started_ms)}</td><td class="small">${when(x.ended_ms)}</td><td title="${esc(x.coins.join(", "))}">${x.coins.length} (${Object.values(x.coin_sources).filter(v => v.includes("top30")).length} top30, ${Object.values(x.coin_sources).filter(v => v.includes("seed")).length} seed)</td><td class="num">${x.frames}</td><td class="num">${x.trades}</td><td class="num">${x.sightings}</td><td class="num">${x.reconnects}</td><td class="small muted">${(x.errors || []).map(esc).join("<br>")}</td></tr>`).join("") + `</tbody></table>`;
+  const latest = r.pipeline_runs[0];
+  $("#runs-plain").innerHTML = `Today: <b>${r.today.tier2_done}</b> full check${r.today.tier2_done === 1 ? "" : "s"} done and <b>${r.today.tier1_done}</b> quick check${r.today.tier1_done === 1 ? "" : "s"}.` +
+    (latest ? ` Latest run: ${latest.detail.status === "crashed" ? "<b>crashed</b> (reconciled)" : "completed"}, ${latest.detail.tier2 ?? 0} full checks, ${latest.detail.backlog?.queued ?? "—"} still waiting.` : "");
+  $("#runs").innerHTML = `<h3>Pipeline runs (technical)</h3><div class="scroll"><table><thead><tr><th>started</th><th>status</th><th>runtime</th><th>tier 0</th><th>tier 1</th><th>tier 2</th><th>skipped (no own trades)</th><th>failures</th><th>API weight</th><th>backlog</th><th>cap hit</th></tr></thead><tbody>` +
+    r.pipeline_runs.map(x => `<tr><td class="small">${when(x.started_ms)}</td><td>${esc(x.detail.status || "ok")}</td><td class="num">${x.detail.runtime_s ?? "—"}s</td><td class="num">${x.detail.tier0 ?? "—"}</td><td class="num">${x.detail.tier1 ?? "—"}</td><td class="num">${x.detail.tier2 ?? "—"}</td><td class="num">${x.detail.tier2_skipped_no_perp ?? 0}</td><td class="num">${x.failures}</td><td class="num">${x.api_weight}${x.detail.api_weight_partial ? " (partial: guards only)" : ""}</td><td class="small">${esc(JSON.stringify(x.detail.backlog || {}))}</td><td>${(x.detail.cap_hit || []).join(",")}</td></tr>`).join("") +
+    `</tbody></table></div><h3>Stream runs (technical)</h3><div class="scroll"><table><thead><tr><th>started</th><th>ended</th><th>coins</th><th>frames</th><th>trades seen</th><th>sightings</th><th>reconnects</th><th>errors</th></tr></thead><tbody>` +
+    r.stream_runs.map(x => `<tr><td class="small">${when(x.started_ms)}</td><td class="small">${when(x.ended_ms)}</td><td title="${esc(x.coins.join(", "))}">${x.coins.length}</td><td class="num">${x.frames}</td><td class="num">${x.trades}</td><td class="num">${x.sightings}</td><td class="num">${x.reconnects}</td><td class="small muted">${(x.errors || []).map(esc).join("<br>")}</td></tr>`).join("") + `</tbody></table></div>`;
 }
 
 route();

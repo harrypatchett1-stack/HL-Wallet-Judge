@@ -132,6 +132,23 @@ python3 -m wallet_judge.cli discover-add 0xWALLET --note "why"
 
 `scripts/com.hlwalletjudge.discover-{stream,run}.plist` are prepared but **not loaded**.
 
+## Wallet Manager (primary page)
+
+`#manager` is the default view. It answers: which wallets meet the approved bar (repeatability `sustained`, i.e.
+at least 6 measured months - nothing is lowered to fill the list), why the others do not yet, whether each fits
+your manually entered equity, and what blocks the rest. Pooled vaults are a separate section with a standing
+disclaimer and stay blocked from recommendation until the vault-flow rule is decided. Ranking inside
+"Recommended" is the approved median monthly Impact % (equal at one decimal = tie, shown as such; no blended score).
+
+Equity fit re-runs the existing copy-sizing logic (same % of equity, $10 floor) in `today` mode over the last 90
+days of opening trades, anchored to compute time, against the latest `my_equity` row (the web form appends a dated
+row, never edits). It needs the perp asset list, which the daily ingest now persists (`asset_universe`); no API
+call is made from the web app. Under 30 trades in the window is flagged as a small sample (warning, not a gate).
+It does not account for simultaneous exposure or leverage - the page says so. Results are cached per
+(wallet, equity, window) in `copy_fit_cache` and recomputed when fills or the asset list change.
+
+Proposals awaiting approval live in `docs/proposals/` (Tier-2 slot reservation; vault ledger flows).
+
 ## Tests
 
 ```sh
