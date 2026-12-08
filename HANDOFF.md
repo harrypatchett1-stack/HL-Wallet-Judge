@@ -165,6 +165,10 @@ will start blocking as equity coverage grows.
   `short_window` demotion to band 0; run_log kind `probe`). Decision pending for the 7-day backlog target: with the
   measured 5,976 weight / 8.3 min per check, the 230 screened wallets need ~33 checks/day (cap is 15); all 3,779
   queued individuals in 7 days would need ~540/day = 3.2M weight/day, above the exchange budget - not feasible.
+- 2026-12-08 23:42 UTC (Harry approved): discovery job plist now carries WJ_TIER2_DAILY_CAP_WALLETS=35 (vault cap
+  unchanged at 1; rate budget 960 weight/min unchanged; code default still 15). Job reloaded -> next run ~00:42 UTC.
+  Target: the 230 screened queued individual wallets within ~7 days (~33/day). NOT the full 3,779 backlog.
+  The dev server launch config (.claude/launch.json, gitignored) passes the same env so the Manager shows 35.
 - The self-send rule (ee7437a) is already in this branch's history and live in the working tree; the only hold is on
   PUSHING. The 4 remaining "unclassifiable ledger event" months are vault events, not sends.
 

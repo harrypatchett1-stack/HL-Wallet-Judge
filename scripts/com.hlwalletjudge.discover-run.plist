@@ -12,17 +12,31 @@
      Stop: launchctl bootout gui/$(id -u)/com.hlwalletjudge.discover-run -->
 <plist version="1.0">
 <dict>
-    <key>Label</key><string>com.hlwalletjudge.discover-run</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/usr/bin/python3</string>
-        <string>-m</string><string>wallet_judge.cli</string><string>discover-run</string>
-    </array>
-    <key>WorkingDirectory</key><string>/Users/harrypatchett/hl-wallet-judge</string>
-    <key>StartInterval</key><integer>3600</integer>
-    <key>StandardOutPath</key><string>/Users/harrypatchett/Library/Logs/hl-wallet-judge/discover-run.log</string>
-    <key>StandardErrorPath</key><string>/Users/harrypatchett/Library/Logs/hl-wallet-judge/discover-run.log</string>
-    <key>ProcessType</key><string>Background</string>
-    <key>LowPriorityIO</key><true/>
+	<key>Label</key>
+	<string>com.hlwalletjudge.discover-run</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/python3</string>
+		<string>-m</string>
+		<string>wallet_judge.cli</string>
+		<string>discover-run</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/harrypatchett/hl-wallet-judge</string>
+	<key>StartInterval</key>
+	<integer>3600</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/harrypatchett/Library/Logs/hl-wallet-judge/discover-run.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/harrypatchett/Library/Logs/hl-wallet-judge/discover-run.log</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>LowPriorityIO</key>
+	<true/>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>WJ_TIER2_DAILY_CAP_WALLETS</key>
+		<string>35</string>
+	</dict>
 </dict>
 </plist>

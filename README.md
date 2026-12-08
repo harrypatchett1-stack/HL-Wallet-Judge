@@ -122,7 +122,9 @@ information - a sighting is not a trade, and sighting frequency is never a quali
 spends a bounded API budget: **Tier 1** (one `portfolio` call + an all-dex equity read, ~22-42 weight) gives
 longevity evidence from the exchange's weekly P&L series - **labelled a proxy, never mixed with fill-derived
 numbers**; **Tier 2** is the existing full ingest and the approved scoring (~1,800 weight, ~1 min). Daily caps
-(`WJ_TIER1_DAILY_CAP=5000`; Tier 2 **reserved per group**: `WJ_TIER2_DAILY_CAP_WALLETS=15` for individual wallets and
+(`WJ_TIER1_DAILY_CAP=5000`; Tier 2 **reserved per group**: `WJ_TIER2_DAILY_CAP_WALLETS` for individual wallets (code
+default 15; the installed hourly job sets **35** via its plist `EnvironmentVariables` since 2026-12-09, approved to clear the
+230 screened wallets in ~7 days) and
 `WJ_TIER2_DAILY_CAP_VAULTS=1` for vault entities (was 5; 1 while vaults are blocked), strict - unused slots never move between groups) are enforced across
 runs through `run_log` (`tier2_wallets` / `tier2_vaults` rows) and a cap being hit is logged with the backlog. Consistency metrics (active months, positive-month share, best-month share of gains, drawdown,
 round trips) are **evidence and queue-priority inputs, not gates**; market-maker-like wallets are labelled and
