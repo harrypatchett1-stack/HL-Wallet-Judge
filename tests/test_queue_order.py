@@ -258,3 +258,71 @@ class YieldReport(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Reprioritise(unittest.TestCase):
+    """One-time opt-in of legacy queued wallets: dry run writes nothing; apply writes only priority/priority_reasons,
+    keeps the old pair, is durable across the Tier-0 refresh, and reverts exactly."""
+    def setUp(self):
+        self.store = Store(os.path.join(tempfile.mkdtemp(), "t.sqlite"))
+        st = self.store
+        st.put_candidate(Candidate(A[1], 1, 1, status="queued", roles=ROLE_WALLET, priority=9.0, priority_reasons="old a", decision="watching", decision_note="n"))
+        st.put_tier1(A[1], {}, t1(), 42.0, LEGACY)                                                   # legacy pass
+        st.put_candidate(Candidate(A[2], 1, 1, status="queued", roles=ROLE_WALLET, priority=4.0, priority_reasons="old b"))
+        st.put_tier1(A[2], {}, t1(turnover=900), 42.0, LEGACY)                                       # legacy high_turnover
+        st.put_candidate(Candidate(A[3], 1, 1, status="evaluated", roles=ROLE_WALLET, priority=7.0, priority_reasons="old c"))
+        st.put_tier1(A[3], {}, t1(), 42.0, LEGACY)                                                   # not queued: not eligible
+        st.put_candidate(Candidate(A[11], 1, 1, status="queued", roles=ROLE_VAULT, priority=14.0, priority_reasons="old v"))
+        st.put_tier1(A[11], {}, t1(), 42.0, LEGACY)                                                  # vault: never eligible
+        st.put_candidate(Candidate(A[4], 1, 1, status="queued", roles=ROLE_WALLET, priority=0.0, priority_reasons="old d"))   # no tier1: unknown
+
+    def snapshot(self):
+        cols = [r[1] for r in self.store.db.execute("PRAGMA table_info(candidates)")]
+        rows = {r[0]: dict(zip(cols, r)) for r in self.store.db.execute("SELECT * FROM candidates")}
+        return rows, self.store.db.execute("SELECT COUNT(*) FROM candidate_events").fetchone()[0], \
+            [tuple(r) for r in self.store.db.execute("SELECT * FROM tier1_evidence ORDER BY address")]
+
+    def test_dry_run_reports_without_writing(self):
+        before = self.snapshot()
+        with mock.patch.dict(os.environ, COPY):
+            out = pl.reprioritise_legacy(self.store, S, NOW, apply=False)
+        self.assertEqual((out["eligible"], out["apply"], out["fields_written"]), (3, False, []))
+        self.assertEqual(out["by_tier"], {"pass": 1, "high_turnover": 1, "unknown": 1}); self.assertEqual(out["moved_up"], 1)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM priority_audit").fetchone()[0], 0)
+
+    def test_apply_changes_only_the_two_fields_and_is_durable_and_revertible(self):
+        rows0, ev0, t1_0 = self.snapshot()
+        with mock.patch.dict(os.environ, COPY):
+            out = pl.reprioritise_legacy(self.store, S, NOW, apply=True)
+        self.assertEqual(out["fields_written"], ["candidates.priority", "candidates.priority_reasons"])
+        rows1, ev1, t1_1 = self.snapshot()
+        self.assertEqual(ev0, ev1); self.assertEqual(t1_0, t1_1)
+        for a in rows0:
+            for col in rows0[a]:
+                if col in ("priority", "priority_reasons"):
+                    continue
+                self.assertEqual(rows0[a][col], rows1[a][col], (a, col))                           # status, decision, roles, ... untouched
+        self.assertGreaterEqual(rows1[A[1]]["priority"], 400); self.assertIn(pl.QUEUE_ORDER_VERSION, rows1[A[1]]["priority_reasons"])
+        self.assertLess(rows1[A[2]]["priority"], 100); self.assertIn("high_turnover", rows1[A[2]]["priority_reasons"])
+        self.assertEqual((rows1[A[3]]["priority"], rows1[A[11]]["priority"]), (7.0, 14.0))          # evaluated and vault rows untouched
+        self.assertEqual(rows1[A[3]]["priority_reasons"], "old c"); self.assertEqual(rows1[A[11]]["priority_reasons"], "old v")
+        audit = self.store.priority_audit(out["run_id"])
+        self.assertEqual([(a, o, r) for a, o, r, _, _ in audit], [(A[1], 9.0, "old a"), (A[2], 4.0, "old b"), (A[4], 0.0, "old d")])
+        self.assertEqual(self.store.runs("reprioritise")[0]["items"], 3)
+        # durable: the Tier-0 refresh at the start of every run keeps the band for opted-in legacy rows
+        with mock.patch.dict(os.environ, COPY):
+            pl.refresh_tier0(self.store, S, set(), NOW)
+        self.assertGreaterEqual(self.store.candidate(A[1]).priority, 400); self.assertEqual(self.store.candidate(A[11]).priority, 2.0 + 2 + 2)   # vault: entity 2 + months(12/6) 2 + adequate 2, no band
+        # second dry run: nothing eligible any more
+        with mock.patch.dict(os.environ, COPY):
+            self.assertEqual(pl.reprioritise_legacy(self.store, S, NOW)["eligible"], 0)
+        # revert restores the exact old pair and removes the opt-in; a refresh then leaves them unbanded again
+        r = pl.revert_reprioritise(self.store, out["run_id"], NOW)
+        self.assertEqual(r["reverted"], 3)
+        rows2, _, _ = self.snapshot()
+        self.assertEqual((rows2[A[1]]["priority"], rows2[A[1]]["priority_reasons"]), (9.0, "old a"))
+        self.assertEqual(self.store.optin_addresses(), set())
+        with mock.patch.dict(os.environ, COPY):
+            pl.refresh_tier0(self.store, S, set(), NOW)
+        self.assertLess(self.store.candidate(A[1]).priority, 100)

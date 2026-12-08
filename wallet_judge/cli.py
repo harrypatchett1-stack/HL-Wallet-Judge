@@ -111,6 +111,8 @@ def main(argv=None):
     dr.add_argument("--tier2-cap", type=int, default=None, help="legacy total; split 3:1 wallets:vaults")
     dr.add_argument("--tier2-cap-wallets", type=int, default=None); dr.add_argument("--tier2-cap-vaults", type=int, default=None)
     sub.add_parser("discover-yield-report", help="read-only: does the copyability screen predict what full checks find?")
+    rp = sub.add_parser("discover-reprioritise", help="opt legacy queued individual wallets into the banded order (dry run unless --apply)")
+    rp.add_argument("--apply", action="store_true"); rp.add_argument("--revert", default=None, metavar="RUN_ID")
     da = sub.add_parser("discover-add", help="add a wallet manually as a candidate")
     da.add_argument("address"); da.add_argument("--note", default="")
     a = p.parse_args(argv)
@@ -150,6 +152,10 @@ def main(argv=None):
         if a.cmd == "discover-add":
             c = _src.add_manual(store, a.address, a.note, now_ms)
             print(json.dumps(c.__dict__)); return 0
+        if a.cmd == "discover-reprioritise":
+            if a.revert:
+                print(json.dumps(_pl.revert_reprioritise(store, a.revert, now_ms))); return 0
+            print(json.dumps(_pl.reprioritise_legacy(store, cfg_d, now_ms, apply=a.apply), default=str)); return 0
         if a.cmd == "discover-yield-report":
             from .discovery.yield_report import yield_report
             print(json.dumps(yield_report(store), indent=2, default=str)); return 0

@@ -65,6 +65,11 @@ CREATE TABLE IF NOT EXISTS asset_universe (coin TEXT PRIMARY KEY, sz_decimals IN
     delisted INTEGER, fetched_ms INTEGER);
 CREATE TABLE IF NOT EXISTS copy_fit_cache (wallet TEXT, equity_value REAL, window_days INTEGER, computed_ms INTEGER,
     data TEXT, PRIMARY KEY (wallet, equity_value, window_days));
+-- Queue-order rollout (additive, 2026-12-08): which legacy wallets were opted into the banded order, and the exact
+-- priority/reasons they had before, so the one-time re-prioritisation is auditable and reversible.
+CREATE TABLE IF NOT EXISTS priority_optin (address TEXT PRIMARY KEY, run_id TEXT, time_ms INTEGER);
+CREATE TABLE IF NOT EXISTS priority_audit (run_id TEXT, address TEXT, old_priority REAL, old_reasons TEXT,
+    new_priority REAL, new_reasons TEXT, time_ms INTEGER, PRIMARY KEY (run_id, address));
 """
 
 
@@ -440,6 +445,26 @@ class Store:
         r = self.db.execute("SELECT computed_ms, data FROM copy_fit_cache WHERE wallet=? AND equity_value=? AND window_days=?",
                             (wallet, float(equity_value), int(window_days))).fetchone()
         return (r[0], json.loads(r[1])) if r else None
+
+    # ---- queue-order rollout (opt-in + audit) -------------------------------------------------------
+    def optin_addresses(self) -> set:
+        return {r[0] for r in self.db.execute("SELECT address FROM priority_optin")}
+
+    def set_priority_audited(self, run_id: str, address: str, old_priority: float, old_reasons: str,
+                             new_priority: float, new_reasons: str, t: int):
+        """Writes ONLY candidates.priority / priority_reasons, keeps the old pair in priority_audit, opts the address in."""
+        self.db.execute("INSERT OR REPLACE INTO priority_audit VALUES (?,?,?,?,?,?,?)",
+                        (run_id, address, old_priority, old_reasons, new_priority, new_reasons, t))
+        self.db.execute("INSERT OR REPLACE INTO priority_optin VALUES (?,?,?)", (address, run_id, t))
+        self.db.execute("UPDATE candidates SET priority=?, priority_reasons=? WHERE address=?", (new_priority, new_reasons, address))
+
+    def priority_audit(self, run_id: str) -> list[tuple]:
+        return self.db.execute("SELECT address, old_priority, old_reasons, new_priority, new_reasons FROM priority_audit WHERE run_id=? ORDER BY address",
+                               (run_id,)).fetchall()
+
+    def revert_priority(self, run_id: str, address: str, old_priority: float, old_reasons: str):
+        self.db.execute("UPDATE candidates SET priority=?, priority_reasons=? WHERE address=?", (old_priority, old_reasons, address))
+        self.db.execute("DELETE FROM priority_optin WHERE address=? AND run_id=?", (address, run_id))
 
     def vault_addresses(self) -> set:
         return {r[0] for r in self.db.execute("SELECT DISTINCT vault_address FROM vault_links")}

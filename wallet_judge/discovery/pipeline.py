@@ -186,7 +186,8 @@ def copyability_screen(tier1: Optional[dict]) -> dict:
 
 
 def compute_priority(summary: dict, tier1: Optional[dict], profile: str, seeds: set,
-                     roles: frozenset = frozenset(), tier1_fetched_ms: Optional[int] = None) -> tuple[float, list[str]]:
+                     roles: frozenset = frozenset(), tier1_fetched_ms: Optional[int] = None,
+                     force_band: bool = False) -> tuple[float, list[str]]:
     """Queue ORDER with reasons. Explicitly not quality: longevity and evidence first, because those are
     the wallets whose consistency can actually be judged; recency and seed proximity break ties.
     The "public track record" bonus goes to the VAULT entity (the account that trades), never to a
@@ -222,7 +223,7 @@ def compute_priority(summary: dict, tier1: Optional[dict], profile: str, seeds: 
         score += BASE_TERMS["market_maker"]; why.append("market-maker-like activity: deprioritised, not excluded")
     # Copyability-first order, individual-wallet track only. Vault entities keep today's order inside their own
     # reserved budget. The band is added, never subtracted: no wallet sorts lower than it does today.
-    banded = (tier1_fetched_ms is not None and tier1_fetched_ms >= ORDER_V2_SINCE_MS)
+    banded = force_band or (tier1_fetched_ms is not None and tier1_fetched_ms >= ORDER_V2_SINCE_MS)
     if ROLE_VAULT not in roles and queue_order() == "copyability" and banded:
         sc = copyability_screen(tier1)
         band = TIER_BAND[sc["tier"]]
@@ -235,6 +236,7 @@ def compute_priority(summary: dict, tier1: Optional[dict], profile: str, seeds: 
 def refresh_tier0(store: Store, settings: Settings, seeds: set, now_ms: int, addresses: Optional[list[str]] = None) -> int:
     """Re-derive profile + priority for candidates from their kept sightings. Touches no decision."""
     n = 0
+    optin = store.optin_addresses()          # legacy wallets Harry opted into the banded order (durable across refreshes)
     # `addresses=None` means every candidate (explicit maintenance); an EMPTY list means nobody. Before 2026-12-08
     # an empty Tier-1 batch (e.g. --tier1-cap 0) fell through to "everyone" and silently rewrote every priority.
     cands = store.candidates() if addresses is None else [store.candidate(a) for a in addresses]
@@ -247,7 +249,7 @@ def refresh_tier0(store: Store, settings: Settings, seeds: set, now_ms: int, add
         t1 = store.tier1(c.address)
         profile = profile_label(s)
         prio, why = compute_priority(s, t1["metrics"] if t1 else None, profile, seeds, c.role_set,
-                                     tier1_fetched_ms=t1["fetched_ms"] if t1 else None)
+                                     tier1_fetched_ms=t1["fetched_ms"] if t1 else None, force_band=c.address in optin)
         changes = {"profile": profile, "priority": prio, "priority_reasons": "; ".join(why)}
         if c.status == "new":
             changes["status"] = "tier1_pending"
@@ -543,6 +545,57 @@ def unscreen(store: Store, address: str, now_ms: Optional[int] = None) -> Candid
         raise ValueError("candidate is not screened out")
     _event(store, c, "screen", c.screen_rule, "", "operator reversed the screen", now_ms, actor="operator")
     return _set(store, c, now_ms, status="tier1_pending", screen_rule="")
+
+
+def reprioritise_legacy(store: Store, settings: Settings, now_ms: Optional[int] = None, apply: bool = False) -> dict:
+    """One-time, logged, reversible opt-in of legacy QUEUED individual wallets into the banded order (Harry approved
+    2026-12-08). Eligible: status 'queued', no vault role, not already opted in. Dry run by default: computes the new
+    priority/reasons for every eligible row and reports counts and a per-tier diff without writing. With apply=True
+    it writes ONLY candidates.priority and candidates.priority_reasons, keeps the old pair in priority_audit, records
+    the address in priority_optin (so the daily Tier-0 refresh keeps the band), and writes one run_log row.
+    Nothing else is touched: no status, decision, evidence, event, vault row, cap or API call."""
+    now_ms = now_ms or int(time.time() * 1000)
+    run_id = f"reprio-{uuid.uuid4().hex[:10]}"
+    seeds = set(store.wallets())
+    optin = store.optin_addresses()
+    eligible = [c for c in store.candidates(status="queued") if ROLE_VAULT not in c.role_set and c.address not in optin]
+    plan, by_tier, moved_up = [], {}, 0
+    for c in eligible:
+        s = store.sighting_summary(c.address)
+        s["seed_counterparties"] = sum(1 for x in store.sightings(c.address, limit=2000)
+                                       if x.source == "ws_trades" and json.loads(x.detail).get("seed_counterparties"))
+        t1 = store.tier1(c.address)
+        new_p, why = compute_priority(s, t1["metrics"] if t1 else None, profile_label(s), seeds, c.role_set,
+                                      tier1_fetched_ms=t1["fetched_ms"] if t1 else None, force_band=True)
+        tier = copyability_screen(t1["metrics"] if t1 else None)["tier"]
+        by_tier[tier] = by_tier.get(tier, 0) + 1
+        if new_p > c.priority:
+            moved_up += 1
+        plan.append((c.address, c.priority, c.priority_reasons, new_p, "; ".join(why), tier))
+    out = {"run_id": run_id, "apply": apply, "eligible": len(eligible), "already_opted_in": len(optin), "by_tier": by_tier,
+           "changed": sum(1 for p in plan if (p[3], p[4]) != (p[1], p[2])), "moved_up": moved_up,
+           "unchanged_priority_value": sum(1 for p in plan if p[3] == p[1]),
+           "sample": [{"address": a[:10], "old": o, "new": n, "tier": t} for a, o, _, n, _, t in plan[:5]],
+           "fields_written": ["candidates.priority", "candidates.priority_reasons"] if apply else []}
+    if apply:
+        for a, old_p, old_r, new_p, new_r, _ in plan:
+            store.set_priority_audited(run_id, a, old_p, old_r, new_p, new_r, now_ms)
+        store.put_run(run_id, "reprioritise", now_ms, now_ms, len(plan), 0, 0.0, 0, False,
+                      {"by_tier": by_tier, "order": queue_order(), "version": QUEUE_ORDER_VERSION,
+                       "reversible_with": f"discover-reprioritise --revert {run_id}"})
+        store.db.commit()
+    return out
+
+
+def revert_reprioritise(store: Store, run_id: str, now_ms: Optional[int] = None) -> dict:
+    """Restores the exact old priority/reasons kept in priority_audit for `run_id` and removes the opt-in."""
+    now_ms = now_ms or int(time.time() * 1000)
+    rows = store.priority_audit(run_id)
+    for a, old_p, old_r, _, _ in rows:
+        store.revert_priority(run_id, a, old_p, old_r)
+    store.put_run(run_id + "-revert", "reprioritise_revert", now_ms, now_ms, len(rows), 0, 0.0, 0, False, {"reverted": run_id})
+    store.db.commit()
+    return {"reverted": len(rows), "run_id": run_id}
 
 
 def queue_now(store: Store, address: str, now_ms: Optional[int] = None) -> Candidate:

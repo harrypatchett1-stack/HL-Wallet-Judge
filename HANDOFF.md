@@ -126,6 +126,11 @@ will start blocking as equity coverage grows.
   commit time, 3,791 legacy). No bulk re-prioritisation was run. Pre-registered prediction for the yield report:
   pass median span >= 60 d and clip >= $20; high_turnover < 7 d and < $5; judge after 30 checked wallets.
   Also fixed: an empty Tier-1 batch no longer re-prioritises the whole pool (refresh_tier0 addresses=[] = nobody).
+- DONE 2026-12-08 15:0x UTC (Harry approved): one-time audited re-prioritisation `reprio-fbe9fda52d` of 3,791 queued
+  individual wallets (incl. 41 vault-leader personal wallets): only candidates.priority / priority_reasons written;
+  old pair kept in `priority_audit`; `priority_optin` keeps the band durable across the daily Tier-0 refresh.
+  244 moved up (112 pass / 77 young / 36 small / 19 large), 3,547 unchanged numerically. Revert:
+  `discover-reprioritise --revert reprio-fbe9fda52d`. Queue head is now 15 x pass (was 10 high_turnover + 4 pass + 1 large).
 - The self-send rule (ee7437a) is already in this branch's history and live in the working tree; the only hold is on
   PUSHING. The 4 remaining "unclassifiable ledger event" months are vault events, not sends.
 
