@@ -22,31 +22,37 @@
 
 <main>
   <section id="view-manager">
-    <div class="panel">
-      <div class="row between wrap">
-        <div><h2>Your equity</h2><div class="muted small">Everything under "equity fit" is sized against this amount. Saving adds a dated entry; earlier entries are kept.</div></div>
-        <form id="equity-form" class="row wrap">
-          <label>$ <input name="value" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 3000" required size="10"></label>
-          <button type="submit">Save</button>
+    <div class="topstrip">
+      <div class="eq">
+        <span class="lbl">Your equity</span> <b id="eq-value">—</b>
+        <button type="button" class="tiny secondary" id="eq-change">change</button>
+        <form id="equity-form" class="row" hidden>
+          <label>$ <input name="value" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 3000" required size="9"></label>
+          <button type="submit" class="tiny">Save</button><button type="button" class="tiny secondary" id="eq-cancel">cancel</button>
         </form>
+        <span id="equity-note" class="muted small"></span>
       </div>
-      <div id="equity-note" class="small"></div>
+      <div class="muted small" id="m-updated"></div>
     </div>
-    <div id="m-status" class="panel status"></div>
-    <h2>Recommended to follow <span id="m-rec-count" class="count"></span></h2>
-    <p class="muted small">Only wallets whose results meet the approved bar: at least 6 measured months with a <i>sustained</i> pattern. Ranked by median monthly Impact % (gain as a share of the money at work). Being recommended is about evidence; whether it fits your equity is shown separately on each row.</p>
+
+    <div id="dash-cards" class="cards4"></div>
+    <div id="dash-zero"></div>
+    <div class="panel"><h3 class="ph">Where individual wallets are in the funnel</h3><div id="dash-funnel"></div>
+      <div id="dash-funnel-vaults" class="muted small"></div></div>
+    <div class="panel"><h3 class="ph">What is holding wallets back</h3><div id="dash-bott" class="tiles"></div>
+      <details class="plain"><summary>all blockers, with what is missing and the next action</summary><div id="m-bottlenecks" class="scroll"></div></details></div>
+
+    <h2 class="sec rec"><span class="dot"></span>Recommended to follow <span id="m-rec-count" class="count"></span>
+      <details class="info"><summary>what this means</summary>Only wallets whose results meet the approved bar: at least 6 measured months with a <i>sustained</i> pattern. Ranked by median monthly Impact % (gain as a share of the money at work). Being recommended is about evidence; whether it fits your equity is shown separately on each row. Nothing is lowered to fill this list.</details></h2>
     <div id="m-recommended"></div>
-    <h2>Promising, not yet qualified <span id="m-prom-count" class="count"></span></h2>
-    <p class="muted small">Closest to the bar first. Each row says exactly what is missing and the earliest it could qualify.</p>
+    <h2 class="sec prom"><span class="dot"></span>Promising, not yet qualified <span id="m-prom-count" class="count"></span>
+      <details class="info"><summary>what this means</summary>Closest to the bar first. Each row says what is missing and the earliest it could qualify, assuming it trades every month and its equity is read at each month start.</details></h2>
     <div id="m-promising"></div>
-    <details class="section"><summary><h2>Pooled vaults — kept separate <span id="m-vault-count" class="count"></span></h2></summary>
+    <details class="section vlt"><summary><h2 class="sec"><span class="dot"></span>Pooled vaults — kept separate <span id="m-vault-count" class="count"></span></h2></summary>
       <p class="muted small" id="m-vault-note"></p><div id="m-vaults"></div></details>
-    <details class="section"><summary><h2>Excluded <span id="m-exc-count" class="count"></span></h2></summary>
+    <details class="section exc"><summary><h2 class="sec"><span class="dot"></span>Excluded <span id="m-exc-count" class="count"></span></h2></summary>
       <p class="muted small">Wallets whose approved label rules them out, and older records that cannot be used.</p><div id="m-excluded"></div></details>
-    <details class="section"><summary><h2>You rejected <span id="m-rej-count" class="count"></span></h2></summary><div id="m-rejected"></div></details>
-    <h2>What is holding wallets back</h2>
-    <p class="muted small">Live counts from the stored evidence. "How it improves" tells you whether waiting helps, whether a fix is needed, or whether it needs your decision.</p>
-    <div id="m-bottlenecks" class="scroll"></div>
+    <details class="section rej"><summary><h2 class="sec"><span class="dot"></span>You rejected <span id="m-rej-count" class="count"></span></h2></summary><div id="m-rejected"></div></details>
   </section>
   <section id="view-candidates">
     <div class="row between wrap">

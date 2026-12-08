@@ -248,35 +248,75 @@ function fitHtml(f) {
     : `<span class="pill ${f.band === "most" ? "ok" : f.band === "about half" ? "warn" : "bad"}">${esc(f.band)} copyable</span>${f.small_sample ? `<span class="pill warn">small sample</span>` : ""}`;
   return `<h4>Equity fit ${pill}</h4><p>${esc(f.text)}</p><p class="muted small">${esc(f.caveat)}${f.status === "ok" ? ` Window: last ${f.window_days} days to ${when(f.to_ms)}; asset list from ${when(f.assets_fetched_ms)}.` : ""}</p>`;
 }
+function fitPill(f) {
+  if (f.status === "ok") return `<span class="pill ${f.band === "most" ? "ok" : f.band === "about half" ? "warn" : "bad"}">${esc(f.band)} copyable</span>${f.small_sample ? `<span class="pill warn">small sample</span>` : ""}`;
+  return `<span class="pill">${esc(f.status === "pending_assets" ? "pending asset list" : f.status === "no_equity" ? "enter equity" : "no recent trades")}</span>`;
+}
 function mrow(r, showRank) {
-  const ev = r.evidence;
+  const ev = r.evidence, cls = r.is_vault ? "vlt" : r.section === "recommended" ? "rec" : r.section === "promising" ? "prom" : r.section;
   const decide = r.candidate ? `<label class="small muted">My decision <select data-mdecide="${esc(r.address)}">${["undecided", "shortlisted", "watching", "rejected"].map(d => `<option ${r.decision === d ? "selected" : ""}>${d}</option>`).join("")}</select></label>` : `<span class="small muted">decisions available once it is in the pool</span>`;
-  return `<article class="mrow">
-    <div class="head"><div>${showRank && r.rank ? `<span class="rank">#${r.rank}${r.tied ? "=" : ""}</span>` : ""}<b>${esc(r.title)}</b> <a href="#wallet/${esc(r.address)}"><code>${esc(short(r.address))}</code></a> <span class="muted small">· ${esc(r.origin)}${r.status ? ` · ${esc(r.status)}` : ""}</span></div>
-      <div class="small muted">${r.rank_note ? esc(r.rank_note) : ""}</div></div>
-    ${r.vault_note ? `<div class="vault">${esc(r.vault_note)}</div>` : ""}
-    <div><h4>Profitability (from its trades)</h4>${mstrip(r.months)}
-      <p>Net result: <b>${money(ev.net_total_usd)}</b> over ${ev.active_months ?? "—"} active months${ev.median_pct != null ? ` · median monthly Impact <b>${ev.median_pct >= 0 ? "+" : ""}${ev.median_pct.toFixed(2)}%</b> over ${ev.calculable_months} measured months` : ` · <span class="muted">no month has a measurable Impact % yet</span>`}</p></div>
-    <div><h4>Repeatability (approved label)</h4><p><b>${esc(ev.label || "—")}</b> — ${esc(ev.label_reason || "")}</p>
-      <p class="small">Measured months: <b>${ev.calculable_months}</b> of ${6} needed${ev.approximate_months ? ` (${ev.approximate_months} approximate)` : ""}${ev.positive_months != null && ev.calculable_months ? ` · positive in ${ev.positive_months} of ${ev.calculable_months}` : ""}</p>
-      <h4>Evidence quality</h4>${ev.limitations.length ? `<ul class="small">${ev.limitations.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="small">No limitations recorded.</p>`}</div>
-    <div>${fitHtml(r.fit)}</div>
-    <div class="why"><b>Why it is here:</b> ${esc(r.reason)}</div>
-    <div class="foot">${decide}<a class="button tiny secondary" href="#wallet/${esc(r.address)}">Full evidence</a></div>
+  const months = Math.min(ev.calculable_months, 6);
+  return `<article class="crow ${cls}">
+    <div class="line">
+      <div>${showRank && r.rank ? `<span class="rank">#${r.rank}${r.tied ? "=" : ""}</span> ` : ""}<b>${esc(r.title)}</b> <a href="#wallet/${esc(r.address)}"><code>${esc(short(r.address))}</code></a><div class="small muted">${esc(r.origin)}${r.legacy_unscoped ? ` · <span class="pill bad">unusable record</span>` : ""}</div></div>
+      <div><span class="k">Net result (trades)</span><span class="v">${money(ev.net_total_usd)}</span><div class="small muted">${ev.median_pct != null ? `median Impact ${ev.median_pct >= 0 ? "+" : ""}${ev.median_pct.toFixed(2)}%/mo` : "no measurable month yet"}</div></div>
+      <div><span class="k">Measured months</span><span class="v">${ev.calculable_months} of 6</span><div class="prog"><i style="width:${months / 6 * 100}%"></i></div><div class="small muted">${esc(ev.label || "")}</div></div>
+      <div><span class="k">Equity fit</span>${fitPill(r.fit)}</div>
+    </div>
+    <p class="why1">${esc(r.reason.split(" Months that could not be measured")[0])}</p>
+    ${r.vault_note ? `<div class="small" style="color:var(--c-vlt)">${esc(r.vault_note)}</div>` : ""}
+    <details class="more"><summary>Details, evidence and actions</summary><div class="inner">
+      <div><h4>Monthly results</h4>${mstrip(r.months)}${r.rank_note ? `<div class="small muted">${esc(r.rank_note)}</div>` : ""}</div>
+      <div><h4>Repeatability (approved label)</h4><p class="small"><b>${esc(ev.label || "—")}</b> — ${esc(ev.label_reason || "")}${ev.approximate_months ? ` (${ev.approximate_months} approximate months)` : ""}${ev.positive_months != null && ev.calculable_months ? ` · positive in ${ev.positive_months} of ${ev.calculable_months}` : ""}</p>
+        <h4>Evidence quality</h4>${ev.limitations.length ? `<ul class="small">${ev.limitations.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="small">No limitations recorded.</p>`}${r.reason.includes(" Months that could not be measured") ? `<p class="small muted">Months that could not be measured${esc(r.reason.split(" Months that could not be measured")[1])}</p>` : ""}</div>
+      <div><h4>Equity fit</h4><p class="small">${esc(r.fit.text)}</p><p class="muted small">${esc(r.fit.caveat)}${r.fit.status === "ok" ? ` Window: last ${r.fit.window_days} days to ${when(r.fit.to_ms)}; asset list from ${when(r.fit.assets_fetched_ms)}.` : ""}</p>
+        <div class="foot">${decide} <a class="button tiny secondary" href="#wallet/${esc(r.address)}">Full evidence</a></div></div>
+    </div></details>
   </article>`;
+}
+const HOW = {collection: ["⏳", "waiting for data"], fix: ["🔧", "needs a fix"], decision: ["✋", "your decision"], none: ["⛔", "cannot improve"]};
+function stage(cls, n, title, drop, badge, pending) {
+  const w = n == null ? 0 : Math.max(n > 0 ? 4 : 0, Math.min(100, n / stage.max * 100));
+  return `<div class="stage ${cls} ${badge ? "block" : ""} ${pending ? "pend" : ""}">${badge ? `<span class="badge">${esc(badge)}</span>` : ""}<div class="n">${n == null ? "—" : n.toLocaleString()}</div><div class="t">${esc(title)}</div><div class="barw"><div class="bar" style="width:${w}%"></div></div><div class="d">${drop}</div></div>`;
 }
 async function loadManager() {
   const v = await api("/api/manager");
-  const st = v.status, eq = v.equity;
-  $("#equity-note").innerHTML = eq.value == null ? `<span class="pill warn">no equity entered yet</span>` : `Current: <b>$${Math.round(eq.value).toLocaleString()}</b> (entered ${when(eq.time_ms)})${eq.history.length > 1 ? ` · ${eq.history.length} entries kept` : ""}`;
-  $("#m-status").innerHTML = `<b>${st.candidates.toLocaleString()}</b> wallets found · <b>${st.evaluated}</b> fully checked (${st.evaluated_individual} individual, ${st.evaluated - st.evaluated_individual} vaults) · <b>${st.queued.toLocaleString()}</b> waiting · ${st.no_perp_fills} cannot be checked (no trades of their own).<br>
-    <b>${st.recommended}</b> meet the approved bar (${st.bar_months} measured months, sustained). ${st.reports} wallets have a full report (${st.individual_reports} individual, ${st.vault_reports} vaults). Evidence last updated ${ago(st.evidence_updated_ms)}; the daily job runs ${st.tier2_cap} full checks a day.
-    ${st.fit_ready ? `Asset list for equity fit from ${when(st.asset_universe_ms)}.` : `<span class="pill warn">equity fit pending: the asset list arrives with the next scheduled ingest</span>`}`;
-  const S = v.sections, V = v.vaults;
+  const st = v.status, eq = v.equity, S = v.sections, V = v.vaults;
+  $("#eq-value").textContent = eq.value == null ? "not entered" : "$" + Math.round(eq.value).toLocaleString();
+  $("#equity-note").textContent = eq.value == null ? "" : `entered ${when(eq.time_ms)}${eq.history.length > 1 ? ` · ${eq.history.length} entries kept` : ""}`;
+  $("#m-updated").textContent = `Evidence updated ${ago(st.evidence_updated_ms)} · ${st.tier2_cap} full checks a day`;
+  const nV = V.would_qualify.length + V.promising.length + V.excluded.length + V.rejected.length;
+  $("#dash-cards").innerHTML = [
+    ["rec", "✅", S.recommended.length, "Recommended", "meet the approved bar (6 measured months, sustained)", "#m-recommended"],
+    ["prom", "🟡", S.promising.length, "Promising", "individual wallets short of the bar", "#m-promising"],
+    ["vlt", "🏦", nV, "Pooled vaults", `kept separate · ${st.vaults_would_qualify} would qualify · all blocked pending your vault-flow decision`, "#m-vaults"],
+    ["exc", "⚪", S.excluded.length + S.rejected.length, "Excluded / rejected", `${S.excluded.length} ruled out or unusable · ${S.rejected.length} rejected by you`, "#m-excluded"],
+  ].map(([c, ic, n, t, sub, href]) => `<div class="scard ${c}" data-go="${href}"><div class="t">${ic} ${esc(t)}</div><div class="n">${n}</div><div class="s">${esc(sub)}</div></div>`).join("");
+  $("#dash-zero").innerHTML = S.recommended.length ? "" : `<div class="zero"><div class="big">0</div><div class="why"><b class="h">No wallet is recommended yet — none has ${st.bar_months} measured months.</b>
+    The best so far has ${st.best_measured_months}. ${st.earliest_text ? `Earliest any could qualify: <b>${esc(st.earliest_text)}</b>, if it trades every month and its equity is read at each month start.` : ""} The bar has not been lowered to fill the list.</div>
+    <div class="small">Measured month = a month with a reliable Impact %, which needs an equity reading within 6 h of the month start.</div></div>`;
+  // funnel for individual wallets: found -> fully checked -> evidence-qualified -> fit your equity
+  const found = st.candidates - (st.candidates - st.queued_individual - st.evaluated_individual) + st.hand_added;   // individual candidates + hand-added
+  const foundInd = st.queued_individual + st.evaluated_individual + st.hand_added;
+  stage.max = Math.max(foundInd, 1);
+  const checked = st.individual_usable, qualified = S.recommended.length;
+  const fitN = st.fit_suitable, fitPending = st.fit_suitable == null;
+  const bottleneck = checked === 0 ? 1 : qualified === 0 ? 2 : fitPending ? 3 : (fitN === 0 ? 3 : null);
+  $("#dash-funnel").innerHTML = `<div class="funnel">` +
+    stage("", foundInd, "Found", `${st.queued_individual.toLocaleString()} waiting for a full check (≈${Math.ceil(st.queued_individual / Math.max(st.tier2_cap, 1))} days at ${st.tier2_cap}/day)`, bottleneck === 1 ? "bottleneck" : "") +
+    stage("", checked, "Fully checked", `${st.evaluated_individual} via discovery · ${st.hand_added} added by hand`, bottleneck === 1 ? "bottleneck" : "") +
+    stage("rec", qualified, "Evidence-qualified", `${checked - qualified} short of ${st.bar_months} measured months (best: ${st.best_measured_months})`, bottleneck === 2 ? "bottleneck" : "") +
+    stage("rec", fitPending ? null : fitN, "Fit your equity", fitPending ? `pending: ${esc(st.fit_pending_reason || "")}` : `${qualified - fitN} recommended but mostly too small to copy`, bottleneck === 3 ? "bottleneck" : "", fitPending) +
+    `</div>`;
+  $("#dash-funnel-vaults").innerHTML = `Pooled vaults (separate): ${st.queued_vault.toLocaleString()} waiting → <b>${st.vault_reports}</b> fully checked → <b>${st.vaults_would_qualify}</b> would qualify on evidence → recommendations <b>blocked</b> pending your vault-flow decision.`;
+  // bottleneck tiles: the ones affecting someone, biggest first; everything in the table below
+  const active = v.bottlenecks.filter(b => b.affected > 0 || b.improves_by === "decision").sort((a, b) => (b.improves_by === "decision") - (a.improves_by === "decision") || b.affected - a.affected).slice(0, 6);
+  $("#dash-bott").innerHTML = active.map(b => `<div class="tile ${b.improves_by}" title="${esc(b.detail)}"><div class="ic">${HOW[b.improves_by][0]}</div><div class="t">${esc(b.short || b.blocker)}</div><div class="n">${b.affected}</div><div class="how">${esc(HOW[b.improves_by][1])}</div><div class="m">${esc(b.missing)}</div></div>`).join("");
+  $("#m-bottlenecks").innerHTML = `<table class="bott"><thead><tr><th>Blocker</th><th>Wallets affected</th><th>What is missing</th><th>How it improves</th><th>Next action</th></tr></thead><tbody>` +
+    v.bottlenecks.map(b => `<tr><td><b>${esc(b.blocker)}</b><div class="small muted">${esc(b.detail)}</div></td><td class="num">${b.affected}</td><td>${esc(b.missing)}</td><td class="by"><span class="pill ${b.improves_by === "decision" ? "bad" : b.improves_by === "none" ? "" : b.improves_by === "fix" ? "warn" : "ok"}">${HOW[b.improves_by][0]} ${esc(HOW[b.improves_by][1])}</span></td><td class="small">${esc(b.action)}</td></tr>`).join("") + `</tbody></table>`;
   $("#m-rec-count").textContent = S.recommended.length; $("#m-prom-count").textContent = S.promising.length;
-  $("#m-exc-count").textContent = S.excluded.length; $("#m-rej-count").textContent = S.rejected.length;
-  $("#m-vault-count").textContent = V.would_qualify.length + V.promising.length + V.excluded.length + V.rejected.length;
-  $("#m-recommended").innerHTML = S.recommended.map(r => mrow(r, true)).join("") || `<div class="panel"><b>0 — nobody meets the approved bar yet.</b> The bar is ${st.bar_months} measured months with a sustained pattern; no definition has been lowered to fill this list. The closest candidates are below, each with what it is missing.</div>`;
+  $("#m-exc-count").textContent = S.excluded.length; $("#m-rej-count").textContent = S.rejected.length; $("#m-vault-count").textContent = nV;
+  $("#m-recommended").innerHTML = S.recommended.map(r => mrow(r, true)).join("") || `<div class="muted small">None yet — see the banner above for why.</div>`;
   $("#m-promising").innerHTML = S.promising.map(r => mrow(r, false)).join("") || `<div class="muted">None.</div>`;
   $("#m-vault-note").textContent = v.vault_note;
   $("#m-vaults").innerHTML = (V.would_qualify.length ? `<h3>Would qualify on evidence (blocked pending the vault-flow decision)</h3>` + V.would_qualify.map(r => mrow(r, true)).join("") : "") +
@@ -284,13 +324,14 @@ async function loadManager() {
     (V.excluded.length ? `<h3>Excluded</h3>` + V.excluded.map(r => mrow(r, false)).join("") : "") + (V.rejected.length ? `<h3>You rejected</h3>` + V.rejected.map(r => mrow(r, false)).join("") : "");
   $("#m-excluded").innerHTML = S.excluded.map(r => mrow(r, false)).join("") || `<div class="muted">None.</div>`;
   $("#m-rejected").innerHTML = S.rejected.map(r => mrow(r, false)).join("") || `<div class="muted">None.</div>`;
-  $("#m-bottlenecks").innerHTML = `<table class="bott"><thead><tr><th>Blocker</th><th>Wallets affected</th><th>What is missing</th><th>How it improves</th><th>Next action</th></tr></thead><tbody>` +
-    v.bottlenecks.map(b => `<tr><td><b>${esc(b.blocker)}</b><div class="small muted">${esc(b.detail)}</div></td><td class="num">${b.affected}</td><td>${esc(b.missing)}</td><td class="by"><span class="pill ${b.improves_by === "decision" ? "warn" : b.improves_by === "none" ? "bad" : "ok"}">${esc(IMPROVES[b.improves_by] || b.improves_by)}</span></td><td class="small">${esc(b.action)}</td></tr>`).join("") + `</tbody></table>`;
 }
+$("#dash-cards").addEventListener("click", ev => { const c = ev.target.closest("[data-go]"); if (!c) return; const t = $(c.dataset.go); const d = t && t.closest("details"); if (d) d.open = true; t && t.scrollIntoView({behavior: "smooth", block: "start"}); });
+$("#eq-change").onclick = () => { $("#equity-form").hidden = false; $("#eq-change").hidden = true; $("#equity-form input").focus(); };
+$("#eq-cancel").onclick = () => { $("#equity-form").hidden = true; $("#eq-change").hidden = false; };
 $("#equity-form").onsubmit = async ev => {
   ev.preventDefault();
   const value = new FormData(ev.target).get("value");
-  try { await api("/api/equity", {method: "POST", body: JSON.stringify({value})}); ev.target.reset(); toast(`Equity saved: $${Number(value).toLocaleString()}`); loadManager(); }
+  try { await api("/api/equity", {method: "POST", body: JSON.stringify({value})}); ev.target.reset(); $("#eq-cancel").onclick(); toast(`Equity saved: $${Number(value).toLocaleString()}`); loadManager(); }
   catch (e) { toast(e.message, true); }
 };
 $("#view-manager").addEventListener("change", async ev => {

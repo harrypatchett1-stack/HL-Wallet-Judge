@@ -68,6 +68,10 @@ class Sections(unittest.TestCase):
         self.assertEqual([r["address"] for r in S["rejected"]], [A[6]])      # kept, not deleted
         self.assertEqual(v["status"]["recommended"], 1)
         self.assertIn("Meets the approved bar", S["recommended"][0]["reason"])
+        st = v["status"]                                                      # dashboard figures
+        self.assertEqual((st["best_measured_months"], st["individual_usable"], st["hand_added"]), (8, 6, 6))   # A0-A5 have no candidate row
+        self.assertEqual(st["earliest_month"], "2027-03")                     # A[2]: 2 measured; Dec, Jan, Feb, Mar make 6
+        self.assertIsNone(st["fit_suitable"]); self.assertEqual(st["fit_pending_reason"], "no equity entered")
         self.assertIn("pattern is mixed", next(r for r in S["promising"] if r["address"] == A[1])["reason"])
         self.assertIn("Excluded: results are negative", next(r for r in S["excluded"] if r["address"] == A[3])["reason"])
 

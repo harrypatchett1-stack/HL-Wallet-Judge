@@ -334,8 +334,10 @@ def bottlenecks(store: Store, rows: list[dict], tier2_cap: int, now_ms: int) -> 
          "action": (f"At the current cap of {tier2_cap} full checks a day the individual-wallet queue takes about "
                     f"{days:.0f} days. Raising the cap or reserving slots for individual wallets is a decision for you.") if days is not None else ""},
         {"key": "no_individual_tier2", "blocker": "No individual wallet has reached a full check through discovery",
-         "affected": evaluated_ind, "detail": f"{evaluated_ind} individual wallets fully checked via discovery; the "
-                                              f"{len(wallets_ind)} individual wallets with reports were added by hand.",
+         # affected = the individual wallets waiting behind the vaults, not the (zero) checked ones
+         "affected": queued_ind if evaluated_ind == 0 else 0,
+         "detail": f"{evaluated_ind} individual wallets fully checked via discovery; the "
+                   f"{len(wallets_ind)} individual wallets with reports were added by hand.",
          "missing": "Any trade-based evidence on a person's wallet", "improves_by": "decision",
          "action": "Approve the proposed 15/5 split of daily full-check slots (separate proposal; changes pipeline behaviour)."},
         {"key": "no_equity_point", "blocker": "No equity reading within 6 hours of the month start", "affected": no_eq_w,
@@ -372,7 +374,12 @@ def bottlenecks(store: Store, rows: list[dict], tier2_cap: int, now_ms: int) -> 
          "detail": "Marked unusable; not presented as discoveries.", "missing": "A re-check under the current rules",
          "improves_by": "decision", "action": "Re-queue for a full check, or leave excluded."},
     ]
+    for b in out:
+        b["short"] = _SHORT[b["key"]]            # tile label; the full name and detail stay in the table
     return out
+
+
+_SHORT = {'not_checked': 'Waiting for a full check', 'no_individual_tier2': 'Full-check slots all going to vaults', 'no_equity_point': 'No month-start equity reading', 'unclassified_ledger': 'Vault money movements: no rule yet', 'unclassifiable_ledger': 'Self-transfer direction unknown', 'short_history': 'Under 6 measured months', 'flows_over_limit': 'Flows over 50% of equity', 'truncated': 'Incomplete trade history', 'reconcile': 'Some trades missing', 'fit_pending': 'Equity fit awaiting asset list', 'fit_too_small': 'Trades too small for your equity', 'legacy': 'Old record, unusable'}
 
 
 # ---- the view -------------------------------------------------------------------------------------
@@ -421,13 +428,30 @@ def manager_view(store: Store, now_ms: Optional[int] = None, tier2_cap: int = 20
     by_status = {r[0]: r[1] for r in store.db.execute("SELECT status, COUNT(*) FROM candidates GROUP BY status")}
     total = sum(by_status.values())
     evaluated_ind = store.db.execute("SELECT COUNT(*) FROM candidates WHERE status='evaluated' AND COALESCE(roles,'') NOT LIKE '%vault%'").fetchone()[0]
+    queued_ind = store.db.execute("SELECT COUNT(*) FROM candidates WHERE status='queued' AND COALESCE(roles,'') NOT LIKE '%vault%'").fetchone()[0]
     last_report = max((r["report_computed_ms"] for r in rows), default=None)
+    # dashboard figures (all derived from the rows above; nothing new is measured)
+    usable_ind = [r for r in ind if not r["legacy_unscoped"] and r["section"] != REJECTED]
+    best = max((r["evidence"]["calculable_months"] for r in usable_ind), default=0)
+    earliest = min((r["evidence"]["earliest_month"] for r in sections["promising"] if r["evidence"]["earliest_month"]), default=None)
+    rec = sections["recommended"]
+    fit_known = [r for r in rec if r["fit"]["status"] == "ok"]
     return {
         "now_ms": now_ms, "equity": equity_state(store),
         "status": {"candidates": total, "queued": by_status.get("queued", 0), "evaluated": by_status.get("evaluated", 0),
                    "evaluated_individual": evaluated_ind, "no_perp_fills": by_status.get("no_perp_fills", 0),
+                   "queued_individual": queued_ind, "queued_vault": by_status.get("queued", 0) - queued_ind,
                    "reports": len(rows), "individual_reports": len(ind), "vault_reports": len(vault_rows),
-                   "recommended": len(sections["recommended"]), "bar_months": MIN_MONTHS,
+                   "individual_usable": len(usable_ind),
+                   "hand_added": sum(1 for r in ind if not r["candidate"]),
+                   "recommended": len(rec), "bar_months": MIN_MONTHS,
+                   "best_measured_months": best, "earliest_month": earliest,
+                   "earliest_text": f"end of {_month_name(earliest)}" if earliest else None,
+                   # "fit" = recommended AND most of its recent trades copyable at the entered equity (approved band)
+                   "fit_suitable": sum(1 for r in fit_known if r["fit"]["band"] == "most") if (assets and equity) else None,
+                   "fit_pending_reason": (None if (assets and equity) else
+                                          "no equity entered" if not equity else "asset list arrives with the next scheduled ingest"),
+                   "vaults_would_qualify": len(vault_sections["would_qualify"]),
                    "evidence_updated_ms": last_report, "tier2_cap": tier2_cap,
                    "asset_universe_ms": assets_ms, "fit_ready": bool(assets)},
         "sections": sections, "vaults": vault_sections, "vault_note": VAULT_DISCLAIMER, "fit_caveat": FIT_CAVEAT,
