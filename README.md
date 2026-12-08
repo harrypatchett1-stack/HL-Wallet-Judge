@@ -148,6 +148,17 @@ call is made from the web app. Under 30 trades in the window is flagged as a sma
 It does not account for simultaneous exposure or leverage - the page says so. Results are cached per
 (wallet, equity, window) in `copy_fit_cache` and recomputed when fills or the asset list change.
 
+**Queue order (2026-12-08, staged rollout).** Individual wallets are ordered copyability-first: a wallet whose Tier-1
+proxy was fetched after the rollout instant gets a tier band on top of the unchanged base score - `pass` (+400:
+equity $5k-$2M, >= 6 proxy months, turnover proxy <= 50x/month), `young` (+300), `small`/`large` (+200),
+`high_turnover`/`unknown` (+0). The cutoffs are **unvalidated ordering heuristics** - a turnover proxy and an equity
+band, not evidence of copyability - and they never exclude anyone, never touch vault ordering, caps, eligibility or
+the 6-month bar. Missing, null, negative or malformed proxy values make a wallet `unknown` (no band), never `pass`.
+Legacy rows (proxy fetched before the rollout) keep the old 0-12 scores until an explicitly approved re-prioritisation;
+`WJ_QUEUE_ORDER=longevity` restores the old formula instantly. `discover-yield-report` (read-only) shows, per tier,
+what full checks actually found - history span, fills/day, measured months, completeness, copyable share, typical
+clip - and the next-up composition under the stored, longevity and copyability orders.
+
 `docs/proposals/` records the Tier-2 slot reservation (implemented) and the vault ledger-flow analysis (raw payload
 capture implemented; no classification rule). Each ledger event's raw `delta` is now kept in `ledger.raw`.
 

@@ -121,6 +121,11 @@ will start blocking as equity coverage grows.
   is kept; same-amount saves are now no-ops.
 - DONE 2026-12-08 (Harry approved): strict Tier-2 reservation 15 wallets / 5 vaults, no roll-over, per-group run_log
   kinds; raw ledger `delta` kept in `ledger.raw` (evidence only - vault flows remain unclassified, decision pending).
+- DONE 2026-12-08 (Harry approved direction): copyability-first queue order, banded (pass 400 / young 300 /
+  small,large 200), staged by `ORDER_V2_SINCE_MS` (only proxies fetched after it are banded; 0 banded rows at
+  commit time, 3,791 legacy). No bulk re-prioritisation was run. Pre-registered prediction for the yield report:
+  pass median span >= 60 d and clip >= $20; high_turnover < 7 d and < $5; judge after 30 checked wallets.
+  Also fixed: an empty Tier-1 batch no longer re-prioritises the whole pool (refresh_tier0 addresses=[] = nobody).
 - The self-send rule (ee7437a) is already in this branch's history and live in the working tree; the only hold is on
   PUSHING. The 4 remaining "unclassifiable ledger event" months are vault events, not sends.
 

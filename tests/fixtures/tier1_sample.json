@@ -1,0 +1,170 @@
+[
+ {
+  "account_value_usd": 307.128004,
+  "lifetime_volume_usd": 1025597.8,
+  "months_active": 3,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 88953.466847,
+  "lifetime_volume_usd": 5506584.93,
+  "months_active": 3,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 0.0,
+  "lifetime_volume_usd": 14205.67,
+  "months_active": 0,
+  "evidence_level": "none",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 575769.1278560001,
+  "lifetime_volume_usd": 562152348.75,
+  "months_active": 6,
+  "evidence_level": "adequate",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 32.37642,
+  "lifetime_volume_usd": 2186.92,
+  "months_active": 1,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 227.551854,
+  "lifetime_volume_usd": 108000.62,
+  "months_active": 4,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 5.336483,
+  "lifetime_volume_usd": 25263.91,
+  "months_active": 1,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 1167.624852,
+  "lifetime_volume_usd": 308401.51,
+  "months_active": 0,
+  "evidence_level": "none",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 0.0,
+  "lifetime_volume_usd": 3023993.09,
+  "months_active": 9,
+  "evidence_level": "adequate",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 0.0,
+  "lifetime_volume_usd": 1886370.87,
+  "months_active": 10,
+  "evidence_level": "adequate",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 315.892939,
+  "lifetime_volume_usd": 561332.29,
+  "months_active": 22,
+  "evidence_level": "adequate",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 126167.56378,
+  "lifetime_volume_usd": 175217428.09,
+  "months_active": 9,
+  "evidence_level": "adequate",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 83.059331,
+  "lifetime_volume_usd": 2469737.77,
+  "months_active": 14,
+  "evidence_level": "adequate",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 3.695067,
+  "lifetime_volume_usd": 954106.39,
+  "months_active": 12,
+  "evidence_level": "adequate",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 20486.535912,
+  "lifetime_volume_usd": 21464503.2,
+  "months_active": 1,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 2073.154112,
+  "lifetime_volume_usd": 15797314.25,
+  "months_active": 5,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 10.478769,
+  "lifetime_volume_usd": 35534.01,
+  "months_active": 1,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 39.235985,
+  "lifetime_volume_usd": 440423.3,
+  "months_active": 3,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 233.136841,
+  "lifetime_volume_usd": 63825.93,
+  "months_active": 7,
+  "evidence_level": "adequate",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 12.788651,
+  "lifetime_volume_usd": 292768.02,
+  "months_active": 2,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 50.406441,
+  "lifetime_volume_usd": 629500.3,
+  "months_active": 2,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 3118.596163,
+  "lifetime_volume_usd": 2653703.97,
+  "months_active": 4,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 0.0,
+  "lifetime_volume_usd": 772985.22,
+  "months_active": 14,
+  "evidence_level": "adequate",
+  "may_include_vault_pnl": false
+ },
+ {
+  "account_value_usd": 48840.513126,
+  "lifetime_volume_usd": 71057206.79,
+  "months_active": 1,
+  "evidence_level": "thin",
+  "may_include_vault_pnl": false
+ }
+]

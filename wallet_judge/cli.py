@@ -110,6 +110,7 @@ def main(argv=None):
     dr.add_argument("--tier1-cap", type=int, default=None)
     dr.add_argument("--tier2-cap", type=int, default=None, help="legacy total; split 3:1 wallets:vaults")
     dr.add_argument("--tier2-cap-wallets", type=int, default=None); dr.add_argument("--tier2-cap-vaults", type=int, default=None)
+    sub.add_parser("discover-yield-report", help="read-only: does the copyability screen predict what full checks find?")
     da = sub.add_parser("discover-add", help="add a wallet manually as a candidate")
     da.add_argument("address"); da.add_argument("--note", default="")
     a = p.parse_args(argv)
@@ -149,6 +150,9 @@ def main(argv=None):
         if a.cmd == "discover-add":
             c = _src.add_manual(store, a.address, a.note, now_ms)
             print(json.dumps(c.__dict__)); return 0
+        if a.cmd == "discover-yield-report":
+            from .discovery.yield_report import yield_report
+            print(json.dumps(yield_report(store), indent=2, default=str)); return 0
         if a.cmd == "discover-import-vaults":
             print(json.dumps(_src.import_vault_leaders(store, limit=a.limit, now_ms=now_ms))); return 0
         if a.cmd == "discover-run":

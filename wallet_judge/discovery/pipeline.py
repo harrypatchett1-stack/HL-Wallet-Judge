@@ -8,6 +8,8 @@ for non-traders, named and reversible.
 from __future__ import annotations
 
 import json
+import math
+import os
 import time
 import traceback
 import uuid
@@ -84,32 +86,132 @@ def profile_label(summary: dict) -> str:
     return ""
 
 
+# ---- queue priority --------------------------------------------------------------------------------
+# Base-score terms. Every term compute_priority can add is listed here so the bound below is tied to the
+# formula itself (tests assert the sum), not to a sampled grid.
+BASE_TERMS = {"vault_entity": 2.0, "seed": 3.0, "coins_max": 3.0, "days": 1.0, "months_max": 3.0, "adequate": 2.0,
+              "market_maker": -3.0}
+WALLET_BASE_MAX = BASE_TERMS["seed"] + BASE_TERMS["coins_max"] + BASE_TERMS["days"] + BASE_TERMS["months_max"] + BASE_TERMS["adequate"]   # 12
+WALLET_BASE_MIN = BASE_TERMS["market_maker"]                                                                                           # -3
+
+# ---- copyability-first queue order (Harry, 2026-12-08; staged rollout) -----------------------------------
+# RANKING ONLY. Adds a band to a wallet's priority; never removes a candidate, never changes eligibility, the
+# reserved caps, the 6-month bar or scoring, and fetches nothing - the inputs are Tier-1 proxies already stored.
+# The cutoffs are UNVALIDATED queue-ordering heuristics (a turnover proxy and an equity band), not evidence of
+# copyability; `discover-yield-report` measures whether they predict history span and clip size.
+# Staged rollout: only wallets whose priority is (re)computed from now on get a band; legacy rows keep their
+# old 0-12 values and sort below any banded wallet. No bulk re-prioritisation is performed.
+SCREEN_EQUITY_LO, SCREEN_EQUITY_HI = 5_000.0, 2_000_000.0
+SCREEN_MIN_MONTHS = 6
+SCREEN_MAX_TURNOVER = 50.0                 # lifetime volume / active proxy months / equity, per month (proxy!)
+SCREEN_MIN_EQUITY_ASSESSABLE = 1_000.0
+TIER_BAND = {"pass": 400.0, "young": 300.0, "small": 200.0, "large": 200.0, "high_turnover": 0.0, "unknown": 0.0}
+OPERATOR_PRIORITY_V2 = 1000.0              # "Evaluate next" must exceed the maximum possible wallet priority
+OPERATOR_PRIORITY_V1 = 99.0                # the pre-change value, kept for the longevity order
+QUEUE_ORDER_VERSION = "order-v2-copyability"
+WALLET_PRIORITY_MAX = max(TIER_BAND.values()) + WALLET_BASE_MAX                                   # 412
+# Staged rollout gate: only a wallet whose Tier-1 proxy was fetched at/after this instant is banded. The daily
+# Tier-0 refresh rewrites every candidate's priority each run (pre-existing behaviour), so without this gate the
+# first cycle would band all 3,750 legacy rows - the bulk change Harry has not authorised. Moving this constant
+# back (or an explicitly approved re-prioritisation) is how legacy rows would be brought in later.
+ORDER_V2_SINCE_MS = 1_796_740_000_000        # 2026-12-08T14:26:40Z
+
+
+def queue_order() -> str:
+    """'copyability' (default) or 'longevity' (the pre-2026-12-08 formula). WJ_QUEUE_ORDER switches it: instant rollback."""
+    v = os.environ.get("WJ_QUEUE_ORDER", "copyability").strip().lower()
+    return v if v in ("copyability", "longevity") else "copyability"
+
+
+def operator_priority() -> float:
+    return OPERATOR_PRIORITY_V2 if queue_order() == "copyability" else OPERATOR_PRIORITY_V1
+
+
+def _num(x) -> Optional[float]:
+    """Strict numeric read for proxy fields: int/float (not bool) or a numeric string, finite, >= 0. Anything else -> None,
+    so a missing, null, negative or malformed value can never masquerade as 'low'."""
+    if isinstance(x, bool) or x is None:
+        return None
+    if isinstance(x, str):
+        try:
+            x = float(x.strip())
+        except ValueError:
+            return None
+    if not isinstance(x, (int, float)):
+        return None
+    x = float(x)
+    if math.isnan(x) or math.isinf(x) or x < 0:
+        return None
+    return x
+
+
+def copyability_screen(tier1: Optional[dict]) -> dict:
+    """Zero-API read of the Tier-1 proxies -> {"tier", "reason", signals}.
+       pass           equity $5k-$2M, >= 6 proxy months, turnover proxy <= 50x/month
+       young          turnover + equity ok, 1-5 proxy months
+       small          turnover + months ok, equity $1k-$5k
+       large          turnover + months ok, equity > $2M
+       high_turnover  turnover proxy > 50x/month (a frequency PROXY, not a measurement of trading style)
+       unknown        not assessable: no Tier 1, may include vault P&L, equity missing/invalid/< $1k, volume
+                      missing/invalid/zero, months missing or 0 -> no band, no penalty."""
+    if not tier1:
+        return {"tier": "unknown", "reason": "not assessable: no Tier-1 proxy"}
+    if tier1.get("may_include_vault_pnl"):
+        return {"tier": "unknown", "reason": "not assessable: proxy may include vault P&L"}
+    eq, vol, months = _num(tier1.get("account_value_usd")), _num(tier1.get("lifetime_volume_usd")), _num(tier1.get("months_active"))
+    sig = {"equity": eq, "volume": vol, "months": None if months is None else int(months)}
+    if eq is None or eq < SCREEN_MIN_EQUITY_ASSESSABLE:
+        return {**sig, "tier": "unknown", "reason": "not assessable: equity missing, invalid or below $1k"}
+    if vol is None:
+        return {**sig, "tier": "unknown", "reason": "not assessable: lifetime volume missing or invalid"}
+    if months is None or months < 1:
+        return {**sig, "tier": "unknown", "reason": "not assessable: no active proxy months"}
+    if vol == 0:
+        return {**sig, "tier": "unknown", "reason": "not assessable: no volume recorded despite active months"}
+    months = int(months)
+    turnover = vol / months / eq
+    sig["turnover"] = round(turnover, 1)
+    if turnover > SCREEN_MAX_TURNOVER:
+        return {**sig, "tier": "high_turnover", "reason": f"turnover proxy {turnover:,.0f}x equity/month (> {SCREEN_MAX_TURNOVER:g}x)"}
+    in_band = SCREEN_EQUITY_LO <= eq <= SCREEN_EQUITY_HI
+    if in_band and months >= SCREEN_MIN_MONTHS:
+        return {**sig, "tier": "pass", "reason": f"turnover proxy {turnover:,.1f}x/month, equity ${eq:,.0f}, {months} proxy months"}
+    if in_band:
+        return {**sig, "tier": "young", "reason": f"turnover proxy ok, equity ok, only {months} proxy month(s)"}
+    if months >= SCREEN_MIN_MONTHS and eq < SCREEN_EQUITY_LO:
+        return {**sig, "tier": "small", "reason": f"turnover proxy ok, equity ${eq:,.0f} below ${SCREEN_EQUITY_LO:,.0f}"}
+    if months >= SCREEN_MIN_MONTHS:
+        return {**sig, "tier": "large", "reason": f"turnover proxy ok, equity ${eq:,.0f} above ${SCREEN_EQUITY_HI:,.0f}"}
+    return {**sig, "tier": "unknown", "reason": f"turnover proxy ok but equity out of band and only {months} proxy month(s)"}
+
+
 def compute_priority(summary: dict, tier1: Optional[dict], profile: str, seeds: set,
-                     roles: frozenset = frozenset()) -> tuple[float, list[str]]:
+                     roles: frozenset = frozenset(), tier1_fetched_ms: Optional[int] = None) -> tuple[float, list[str]]:
     """Queue ORDER with reasons. Explicitly not quality: longevity and evidence first, because those are
     the wallets whose consistency can actually be judged; recency and seed proximity break ties.
     The "public track record" bonus goes to the VAULT entity (the account that trades), never to a
-    leader address, whose portfolio series may include vault P&L (Harry, 2026-12-06)."""
+    leader address, whose portfolio series may include vault P&L (Harry, 2026-12-06).
+    Under the copyability order (2026-12-08) an individual wallet's score is base + tier band; see TIER_BAND."""
     score, why = 0.0, []
     if ROLE_VAULT in roles:
-        score += 2; why.append("vault entity (pooled account with a public track record)")
+        score += BASE_TERMS["vault_entity"]; why.append("vault entity (pooled account with a public track record)")
     if ROLE_LEADER in roles and ROLE_VAULT not in roles:
         why.append("leads a vault: its own P&L series may include vault P&L, no track-record bonus")
     seeds_hit = summary.get("seed_counterparties", 0)
     if seeds_hit:
-        score += 3; why.append(f"counterparty of {seeds_hit} seed trade(s)")
+        score += BASE_TERMS["seed"]; why.append(f"counterparty of {seeds_hit} seed trade(s)")
     coins = summary.get("distinct_coins") or 0
     if coins:
-        add = min(coins, 3); score += add; why.append(f"seen on {coins} coin(s)")
+        add = min(coins, BASE_TERMS["coins_max"]); score += add; why.append(f"seen on {coins} coin(s)")
     days = summary.get("distinct_days") or 0
     if days >= 2:
-        score += 1; why.append(f"seen on {days} day(s)")
+        score += BASE_TERMS["days"]; why.append(f"seen on {days} day(s)")
     if tier1 and not tier1.get("may_include_vault_pnl"):
         m = tier1.get("months_active") or 0
         if m:
-            add = min(m / 6.0, 3.0); score += add; why.append(f"{m} active month(s) in the exchange P&L series (proxy)")
+            add = min(m / 6.0, BASE_TERMS["months_max"]); score += add; why.append(f"{m} active month(s) in the exchange P&L series (proxy)")
         if tier1.get("evidence_level") == "adequate":
-            score += 2; why.append("adequate longevity evidence (proxy)")
+            score += BASE_TERMS["adequate"]; why.append("adequate longevity evidence (proxy)")
         # Fix 2026-12-07: this check lived in the leader branch below, where `m` is never assigned, and
         # crashed the whole run for any leader whose proxy series showed a drawdown (10 of 23 did).
         if (tier1.get("drawdown_now_usd") or 0) > 0 and m >= 6:
@@ -117,14 +219,25 @@ def compute_priority(summary: dict, tier1: Optional[dict], profile: str, seeds: 
     elif tier1 and tier1.get("may_include_vault_pnl"):
         why.append("longevity proxy not credited: may include vault P&L")
     if profile == "market-maker-like":
-        score -= 3; why.append("market-maker-like activity: deprioritised, not excluded")
+        score += BASE_TERMS["market_maker"]; why.append("market-maker-like activity: deprioritised, not excluded")
+    # Copyability-first order, individual-wallet track only. Vault entities keep today's order inside their own
+    # reserved budget. The band is added, never subtracted: no wallet sorts lower than it does today.
+    banded = (tier1_fetched_ms is not None and tier1_fetched_ms >= ORDER_V2_SINCE_MS)
+    if ROLE_VAULT not in roles and queue_order() == "copyability" and banded:
+        sc = copyability_screen(tier1)
+        band = TIER_BAND[sc["tier"]]
+        score += band
+        why.append(f"copyability screen: {sc['tier']} (band +{band:g}) - {sc['reason']}")
+        why.append(QUEUE_ORDER_VERSION)
     return round(score, 2), why
 
 
 def refresh_tier0(store: Store, settings: Settings, seeds: set, now_ms: int, addresses: Optional[list[str]] = None) -> int:
     """Re-derive profile + priority for candidates from their kept sightings. Touches no decision."""
     n = 0
-    cands = [store.candidate(a) for a in addresses] if addresses else store.candidates()
+    # `addresses=None` means every candidate (explicit maintenance); an EMPTY list means nobody. Before 2026-12-08
+    # an empty Tier-1 batch (e.g. --tier1-cap 0) fell through to "everyone" and silently rewrote every priority.
+    cands = store.candidates() if addresses is None else [store.candidate(a) for a in addresses]
     for c in cands:
         if c is None:
             continue
@@ -133,7 +246,8 @@ def refresh_tier0(store: Store, settings: Settings, seeds: set, now_ms: int, add
                                        if x.source == "ws_trades" and json.loads(x.detail).get("seed_counterparties"))
         t1 = store.tier1(c.address)
         profile = profile_label(s)
-        prio, why = compute_priority(s, t1["metrics"] if t1 else None, profile, seeds, c.role_set)
+        prio, why = compute_priority(s, t1["metrics"] if t1 else None, profile, seeds, c.role_set,
+                                     tier1_fetched_ms=t1["fetched_ms"] if t1 else None)
         changes = {"profile": profile, "priority": prio, "priority_reasons": "; ".join(why)}
         if c.status == "new":
             changes["status"] = "tier1_pending"
@@ -437,5 +551,5 @@ def queue_now(store: Store, address: str, now_ms: Optional[int] = None) -> Candi
     c = store.candidate(address)
     if c is None:
         raise ValueError("unknown candidate")
-    return _set(store, c, now_ms, status="queued", priority=max(c.priority, 99.0),
+    return _set(store, c, now_ms, status="queued", priority=max(c.priority, operator_priority()),
                 priority_reasons="operator requested evaluation; " + c.priority_reasons, next_due_ms=0)
