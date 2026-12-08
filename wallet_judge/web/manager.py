@@ -391,8 +391,13 @@ def set_equity(store: Store, value, now_ms: Optional[int] = None) -> dict:
     if not (v > 0) or v > 1e9:
         raise ValueError("equity must be a positive dollar amount")
     now_ms = now_ms or int(time.time() * 1000)
+    pts = store.my_equity()
+    if pts and abs(pts[-1].account_value - v) < 0.005:
+        # Same amount as the current entry: nothing to record. Guards against an accidental re-submit creating a
+        # duplicate audit row (observed 2026-12-08 05:56 UTC). The existing rows are never touched.
+        return {**equity_state(store), "unchanged": True}
     store.add_my_equity(now_ms, v, "manual (web)")            # appends a dated row; earlier rows are kept
-    return equity_state(store)
+    return {**equity_state(store), "unchanged": False}
 
 
 def equity_state(store: Store) -> dict:

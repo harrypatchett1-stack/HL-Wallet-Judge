@@ -19,12 +19,12 @@ async function api(path, opts = {}) {
   return body;
 }
 function toast(msg, bad = false) {
-  const t = $("#toast"); t.textContent = msg; t.hidden = false; t.style.background = bad ? "#b91c1c" : "#1c2430";
+  const t = $("#toast"); t.textContent = msg; t.hidden = false; t.style.borderColor = bad ? "var(--red)" : "var(--border)"; t.style.color = bad ? "var(--red)" : "var(--text)";
   clearTimeout(t._h); t._h = setTimeout(() => (t.hidden = true), 6000);
 }
 
 // ---- inline SVG charts (no dependency) ----------------------------------------------------------
-const HATCH = `<defs><pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="4" fill="#9ca3af"/></pattern></defs>`;
+const HATCH = `<defs><pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="4" fill="#8d95a3"/></pattern></defs>`;
 function strip(series, estimate) {
   if (!series || !series.length) return `<div class="muted small">no monthly results yet</div>`;
   const W = 360, H = 44, n = series.length, bw = Math.max(2, Math.floor(W / n) - 1);
@@ -311,7 +311,7 @@ async function loadManager() {
   $("#dash-funnel-vaults").innerHTML = `Pooled vaults (separate): ${st.queued_vault.toLocaleString()} waiting → <b>${st.vault_reports}</b> fully checked → <b>${st.vaults_would_qualify}</b> would qualify on evidence → recommendations <b>blocked</b> pending your vault-flow decision.`;
   // bottleneck tiles: the ones affecting someone, biggest first; everything in the table below
   const active = v.bottlenecks.filter(b => b.affected > 0 || b.improves_by === "decision").sort((a, b) => (b.improves_by === "decision") - (a.improves_by === "decision") || b.affected - a.affected).slice(0, 6);
-  $("#dash-bott").innerHTML = active.map(b => `<div class="tile ${b.improves_by}" title="${esc(b.detail)}"><div class="ic">${HOW[b.improves_by][0]}</div><div class="t">${esc(b.short || b.blocker)}</div><div class="n">${b.affected}</div><div class="how">${esc(HOW[b.improves_by][1])}</div><div class="m">${esc(b.missing)}</div></div>`).join("");
+  $("#dash-bott").innerHTML = active.map(b => `<div class="tile ${b.improves_by}" title="${esc(b.detail)}"><div class="left"><div class="n">${b.affected.toLocaleString()}</div><div class="ic">${HOW[b.improves_by][0]}</div></div><div class="right"><div class="t">${esc(b.short || b.blocker)}</div><div class="how">${esc(HOW[b.improves_by][1])}</div><div class="m">${esc(b.missing)}</div></div></div>`).join("");
   $("#m-bottlenecks").innerHTML = `<table class="bott"><thead><tr><th>Blocker</th><th>Wallets affected</th><th>What is missing</th><th>How it improves</th><th>Next action</th></tr></thead><tbody>` +
     v.bottlenecks.map(b => `<tr><td><b>${esc(b.blocker)}</b><div class="small muted">${esc(b.detail)}</div></td><td class="num">${b.affected}</td><td>${esc(b.missing)}</td><td class="by"><span class="pill ${b.improves_by === "decision" ? "bad" : b.improves_by === "none" ? "" : b.improves_by === "fix" ? "warn" : "ok"}">${HOW[b.improves_by][0]} ${esc(HOW[b.improves_by][1])}</span></td><td class="small">${esc(b.action)}</td></tr>`).join("") + `</tbody></table>`;
   $("#m-rec-count").textContent = S.recommended.length; $("#m-prom-count").textContent = S.promising.length;
@@ -331,7 +331,8 @@ $("#eq-cancel").onclick = () => { $("#equity-form").hidden = true; $("#eq-change
 $("#equity-form").onsubmit = async ev => {
   ev.preventDefault();
   const value = new FormData(ev.target).get("value");
-  try { await api("/api/equity", {method: "POST", body: JSON.stringify({value})}); ev.target.reset(); $("#eq-cancel").onclick(); toast(`Equity saved: $${Number(value).toLocaleString()}`); loadManager(); }
+  if (!confirm(`Record your equity as $${Number(value).toLocaleString()}? This adds a dated entry (earlier entries are kept).`)) return;
+  try { const r = await api("/api/equity", {method: "POST", body: JSON.stringify({value})}); ev.target.reset(); $("#eq-cancel").onclick(); toast(r.unchanged ? "Unchanged: that is already your current equity" : `Equity saved: $${Number(value).toLocaleString()}`); loadManager(); }
   catch (e) { toast(e.message, true); }
 };
 $("#view-manager").addEventListener("change", async ev => {

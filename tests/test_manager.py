@@ -199,6 +199,9 @@ class EquityFit(unittest.TestCase):
         mg.set_equity(self.store, "3000", NOW); mg.set_equity(self.store, 4500, NOW + 1)
         st = mg.equity_state(self.store)
         self.assertEqual(st["value"], 4500.0); self.assertEqual(len(st["history"]), 2)
+        r = mg.set_equity(self.store, "4500", NOW + 2)                       # same amount again: no duplicate row
+        self.assertTrue(r["unchanged"]); self.assertEqual(len(mg.equity_state(self.store)["history"]), 2)
+        self.assertFalse(mg.set_equity(self.store, 4600, NOW + 3)["unchanged"])
         for bad in ("abc", -5, 0, None):
             with self.assertRaises(ValueError):
                 mg.set_equity(self.store, bad, NOW + 2)
