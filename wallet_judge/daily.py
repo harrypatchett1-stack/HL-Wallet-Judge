@@ -24,21 +24,41 @@ from .store import Store
 LIGHT_KIND, FULL_KIND = "equity_light", "ingest_full"
 
 
+# The exchange serves only a recent window of fills per wallet (single-pass reads returned ~13-15k rows at most,
+# 2026-12-06/08). A wallet that produces more fills than that between two refreshes would lose the excess for ever,
+# so high-output wallets are refreshed as often as their rate requires regardless of the weekly cadence.
+FILLS_WINDOW_SAFE = 8_000
+
+
 def plan_full_refresh(store: Store, now_ms: int, every_days: int = 7, per_day: Optional[int] = None,
-                      wallets: Optional[list[str]] = None) -> dict:
+                      wallets: Optional[list[str]] = None, fills_window_safe: int = FILLS_WINDOW_SAFE) -> dict:
     """Which tracked wallets get a FULL refresh today. Due = never fully ingested, or fills coverage fetched more
-    than `every_days` ago. Oldest first; at most `per_day` (default ceil(n / every_days), so a week's work is spread
-    evenly instead of all landing on one day). Deterministic given the store, so a crashed run resumes the same plan."""
+    than `every_days` ago, or (continuity) expected to have produced more than `fills_window_safe` fills since its
+    last fetch at its observed rate. Oldest first; the weekly spread cap (default ceil(n / every_days)) applies to the
+    age-based set only - continuity refreshes are never deferred. Deterministic given the store."""
     wallets = wallets if wallets is not None else store.wallets()
-    ages = []
+    rows = []
     for w in wallets:
-        r = store.db.execute("SELECT fetched_ms FROM coverage WHERE wallet=? AND kind='fills'", (w,)).fetchone()
-        ages.append((r[0] if r and r[0] else 0, w))
-    due = sorted((t, w) for t, w in ages if now_ms - t >= every_days * DAY_MS)
+        r = store.db.execute("SELECT fetched_ms, data FROM coverage WHERE wallet=? AND kind='fills'", (w,)).fetchone()
+        fetched = r[0] if r and r[0] else 0
+        rate = 0.0
+        if r and r[1]:
+            try:
+                import json
+                c = json.loads(r[1])
+                span = ((c.get("latest_ms") or 0) - (c.get("earliest_ms") or 0)) / DAY_MS
+                rate = (c.get("count") or 0) / span if span > 0 else 0.0
+            except (ValueError, TypeError):
+                rate = 0.0
+        rows.append((fetched, w, rate))
+    continuity = [w for t, w, rate in rows if t and rate * ((now_ms - t) / DAY_MS) > fills_window_safe
+                  and now_ms - t < every_days * DAY_MS]
+    due = sorted((t, w) for t, w, _ in rows if now_ms - t >= every_days * DAY_MS)
     cap = per_day if per_day is not None else max(1, math.ceil(len(wallets) / max(every_days, 1)))
     chosen = [w for _, w in due[:cap]]
-    return {"tracked": len(wallets), "due": len(due), "cap": cap, "full": chosen,
-            "deferred": [w for _, w in due[cap:]], "every_days": every_days}
+    return {"tracked": len(wallets), "due": len(due) + len(continuity), "cap": cap,
+            "full": continuity + [w for w in chosen if w not in continuity],
+            "deferred": [w for _, w in due[cap:]], "every_days": every_days, "continuity": continuity}
 
 
 def capture_equity(provider, store: Store, wallet: str, now_ms: int) -> dict:

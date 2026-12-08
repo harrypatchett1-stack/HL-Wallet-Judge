@@ -32,6 +32,17 @@ class Planner(unittest.TestCase):
         self.assertEqual(p["full"], [A[10], A[11], A[12], A[13], A[6], A[5]])          # then oldest fetched first
         self.assertNotIn(A[7], p["full"] + p["deferred"])                              # fresh ones are not due at all
 
+    def test_high_output_wallets_are_refreshed_before_the_fills_window_is_exceeded(self):
+        # fetched 3 days ago (not yet weekly-due) but ~3,400 fills/day -> ~10k since then > 8k safe window
+        hf = A[20]; self.store.add_wallet(hf, now_ms=NOW)
+        self.store.put_coverage(Coverage(hf, "fills", NOW - 7 * D, NOW - 3 * D, 13_600, True), NOW - 3 * D)
+        slow = A[21]; self.store.add_wallet(slow, now_ms=NOW)
+        self.store.put_coverage(Coverage(slow, "fills", NOW - 400 * D, NOW - 3 * D, 4_000, False), NOW - 3 * D)   # 10/day
+        p = daily.plan_full_refresh(self.store, NOW, every_days=7, per_day=1)
+        self.assertEqual(p["continuity"], [hf]); self.assertEqual(p["full"][0], hf)                 # never deferred by the cap
+        self.assertNotIn(slow, p["full"] + p["deferred"]); self.assertEqual(len(p["full"]), 2)     # cap still applies to the age-based set
+        self.assertEqual(daily.plan_full_refresh(self.store, NOW - 2 * D, every_days=7)["continuity"], [])   # one day after fetch: ~3.4k < 8k
+
     def test_plan_is_deterministic_for_restart(self):
         self.assertEqual(daily.plan_full_refresh(self.store, NOW)["full"], daily.plan_full_refresh(self.store, NOW)["full"])
 
