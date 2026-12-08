@@ -38,7 +38,8 @@ class Assess(unittest.TestCase):
         self.assertEqual(kinds["ingest_full"]["fail_detail"], {B: "429"}); self.assertEqual(kinds["pipeline"]["tier2_by_group"], {"wallets": 3, "vaults": 0})
         self.assertEqual(r["refreshed"], [A])
         c = r["coverage"]; self.assertEqual((c["complete"], c["incomplete"], c["not_tracked"]), (1, 0, 1))
-        self.assertEqual(next(w for w in c["per_wallet"] if w["state"] == "complete")["intervals"], 1)
+        done = next(w for w in c["per_wallet"] if w["state"] == "complete")
+        self.assertEqual(done["intervals"], 1); self.assertEqual(done["from"], "oldest available (0)")   # start 0 is a value, not "missing"
         self.assertEqual(s.db.execute("SELECT COUNT(*) FROM run_log").fetchone()[0], before)                   # read-only
         self.assertEqual(cdr.main(["--db", path, "--since", "2026-12-08T00:00", "--json"]), 0)
 

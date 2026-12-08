@@ -153,6 +153,14 @@ will start blocking as equity coverage grows.
   wallet has no intervals yet, so its next weekly full refresh back-fills from the exchange's oldest available fill
   (page-persisted, resumable) - e.g. the 120k-fill vault is ~60 pages. New Tier-2 wallets start from 0 as before.
   The truncated / possibly_truncated / complete signals are unchanged; `coverage_complete` is additional.
+- FIRST SCHEDULED DISCOVERY RUN (2026-12-08 21:20:52 -> 23:08:09 UTC, run-7ba715c65c, exit 0): 13 checks
+  (12 wallets + 1 vault; day ledger exactly 15/1 with the earlier 3), 0 failures, 0 deferrals, 77,686 weight
+  (~5,976 per check vs the 11.6k estimate), ~8.3 min per check, no stuck `evaluating`, no locks left, coverage
+  complete for all 13 (page-persisted, from 0). YIELD vs the pre-registered prediction for `pass`: median
+  history span 40.5 d (< the 60 d predicted); 5 of 12 pass wallets are window-capped high-frequency (< 7 d of
+  history) despite turnover proxies of 13-48x/month - the turnover cutoff under-detects HF for high-equity /
+  young wallets. 5 of 12 have >= 3 completed dollar months. Decision pending (not changed): tighten the proxy or
+  add the one-request page-1 span probe; discovery is otherwise operating as designed.
 - The self-send rule (ee7437a) is already in this branch's history and live in the working tree; the only hold is on
   PUSHING. The 4 remaining "unclassifiable ledger event" months are vault events, not sends.
 

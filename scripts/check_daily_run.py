@@ -53,7 +53,8 @@ def assess(db_path: str, since_ms: int, log_path: str = LOG) -> dict:
             cov["interrupted"] += 1
         cov["gaps_total"] += gaps if state == "incomplete" else 0; cov["truncations_total"] += tr
         iv = db.execute("SELECT MIN(start_ms), MAX(end_ms), COUNT(*) FROM fill_coverage WHERE wallet=?", (w,)).fetchone()
-        cov["per_wallet"].append({"wallet": w[:10], "state": state, "intervals": iv[2], "from": iso(iv[0]) if iv[0] else "-",
+        cov["per_wallet"].append({"wallet": w[:10], "state": state, "intervals": iv[2],
+                                  "from": ("oldest available (0)" if iv[0] == 0 else iso(iv[0])) if iv[0] is not None else "-",
                                   "to": iso(iv[1]) if iv[1] else "-", "gaps": gaps, "truncations": tr, "last_pass": lp.get("status"),
                                   "fetched": iso(r[1]) if r else "-", "completeness": c.get("completeness")})
     out["coverage"] = cov
