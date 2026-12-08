@@ -111,6 +111,14 @@ will start blocking as equity coverage grows.
   the daily ingest. Until the first post-change ingest runs, every row shows "equity fit pending".
 - Recommendation count at build time: **0** (all 26 reports are `insufficient`; max 3 measured months). Earliest
   any wallet can reach the bar: end of Feb 2027 (`0xd46979f0`), assuming monthly trading and equity coverage.
+- Verified 2026-12-08: the scheduled 09:00 ingest (runs=3, exit 0, 2h07m for 26 wallets) wrote `asset_universe`
+  (577 coins, 212 delisted, fetched 09:00:02 UTC). First Manager load afterwards computed 26 equity fits in 32s
+  (24 `ok`, 2 `no_recent_trades`), cached in `copy_fit_cache`; cached loads ~1.1s. Equity-fit stale shares are
+  high (50-100%) by the existing definition (source equity point >1h old or a ledger event in between) because the
+  stored equity series is 2-hourly; shown, not hidden.
+- Live-data note: `0x010461c1` was accidentally re-queued from the browser on 2026-12-07 19:27 and reverted with an
+  audited event on 2026-12-08 06:35 (Harry's approval); a duplicate $3,000 `my_equity` row (05:56 UTC, web form)
+  is kept; same-amount saves are now no-ops.
 - NOT done, awaiting Harry: Tier-2 15/5 slot reservation (`docs/proposals/2026-12-08-tier2-slot-allocation.md`),
   vault-flow rule (`docs/proposals/2026-12-08-vault-flows.md`, recommends capturing raw ledger payloads first).
 

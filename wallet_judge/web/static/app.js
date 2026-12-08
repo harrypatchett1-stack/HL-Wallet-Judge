@@ -306,7 +306,7 @@ async function loadManager() {
     stage("", foundInd, "Found", `${st.queued_individual.toLocaleString()} waiting for a full check (≈${Math.ceil(st.queued_individual / Math.max(st.tier2_cap, 1))} days at ${st.tier2_cap}/day)`, bottleneck === 1 ? "bottleneck" : "") +
     stage("", checked, "Fully checked", `${st.evaluated_individual} via discovery · ${st.hand_added} added by hand`, bottleneck === 1 ? "bottleneck" : "") +
     stage("rec", qualified, "Evidence-qualified", `${checked - qualified} short of ${st.bar_months} measured months (best: ${st.best_measured_months})`, bottleneck === 2 ? "bottleneck" : "") +
-    stage("rec", fitPending ? null : fitN, "Fit your equity", fitPending ? `pending: ${esc(st.fit_pending_reason || "")}` : `${qualified - fitN} recommended but mostly too small to copy`, bottleneck === 3 ? "bottleneck" : "", fitPending) +
+    stage("rec", fitPending ? null : fitN, "Fit your equity", fitPending ? `pending: ${esc(st.fit_pending_reason || "")}` : qualified === 0 ? `nothing to assess until a wallet qualifies (fit is computed for all ${st.reports} reports; see each row)` : `${qualified - fitN} recommended but mostly too small to copy`, bottleneck === 3 ? "bottleneck" : "", fitPending) +
     `</div>`;
   $("#dash-funnel-vaults").innerHTML = `Pooled vaults (separate): ${st.queued_vault.toLocaleString()} waiting → <b>${st.vault_reports}</b> fully checked → <b>${st.vaults_would_qualify}</b> would qualify on evidence → recommendations <b>blocked</b> pending your vault-flow decision.`;
   // bottleneck tiles: the ones affecting someone, biggest first; everything in the table below
