@@ -56,6 +56,8 @@ def provisional_evidence(report: dict, tier2: Optional[dict], coverage, fit: dic
         risks.append("trade history incomplete (exchange did not return the oldest trades)")
     elif coverage and coverage.completeness == "possibly_truncated":
         risks.append("trade history may be incomplete")
+    if coverage is not None and getattr(coverage, "coverage_complete", None) is False:
+        risks.append(f"fill coverage incomplete: {len(getattr(coverage, 'gaps', []) or [])} unqueried gap(s)")
     if "POSITIONS_DONT_RECONCILE" in flags:
         risks.append("some trades missing (positions do not reconcile)")
     if fills_per_day is not None and fills_per_day > HF_FILLS_PER_DAY:

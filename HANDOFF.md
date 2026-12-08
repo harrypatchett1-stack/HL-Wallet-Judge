@@ -147,6 +147,12 @@ will start blocking as equity coverage grows.
   now calls `ingest-daily`; the launchd schedule itself is unchanged. Vault Tier-2 cap default -> 1.
   discover-run defers while the ingest lock is held and never overlaps itself. First real measurement of the light
   pass will be tomorrow's 09:00 run (estimate: ~42 weight and 1-2 s per wallet; 29 wallets ~1.2k weight, ~1 min).
+- DONE 2026-12-08: durable page-by-page fill collection with coverage intervals (`wallet_judge/fillcov.py`,
+  `provider.fills_page`, tables `fill_coverage` / `fill_coverage_events`, Coverage fields covered/gaps/
+  coverage_complete/last_pass; old coverage rows load with defaults). NOTE for the first week: every tracked
+  wallet has no intervals yet, so its next weekly full refresh back-fills from the exchange's oldest available fill
+  (page-persisted, resumable) - e.g. the 120k-fill vault is ~60 pages. New Tier-2 wallets start from 0 as before.
+  The truncated / possibly_truncated / complete signals are unchanged; `coverage_complete` is additional.
 - The self-send rule (ee7437a) is already in this branch's history and live in the working tree; the only hold is on
   PUSHING. The 4 remaining "unclassifiable ledger event" months are vault events, not sends.
 

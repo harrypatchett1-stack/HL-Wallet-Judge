@@ -185,16 +185,31 @@ class HyperliquidProvider(DataProvider):
         return sorted(out.values(), key=lambda r: int(r["time"]))
 
     # ---- DataProvider ----------------------------------------------------
+    @staticmethod
+    def _fill(wallet, r) -> Fill:
+        return Fill(wallet=wallet, time_ms=int(r["time"]), coin=r["coin"], side=r["side"],
+                    px=_f(r["px"]), sz=_f(r["sz"]), dir=r.get("dir", ""),
+                    start_position=_f(r.get("startPosition")), closed_pnl=_f(r.get("closedPnl")),
+                    fee=_f(r.get("fee")), builder_fee=_f(r.get("builderFee")),
+                    oid=int(r.get("oid", 0)), tid=int(r.get("tid", 0)),
+                    liquidation=bool(r.get("liquidation")))
+
+    def fills_page(self, wallet, start_ms, end_ms, page_max=FILLS_PAGE_MAX):
+        """ONE userFillsByTime page: (parsed fills ascending, raw row count). Raises on failure so the collector
+        can stop and resume later; the raw count tells it whether the page was full."""
+        rows = self.post({"type": "userFillsByTime", "user": wallet, "aggregateByTime": False,
+                          "startTime": int(start_ms), "endTime": int(end_ms)}) or []
+        seen, out = set(), []
+        for r in rows:
+            k = (r.get("tid"), r.get("hash"), r.get("oid"))
+            if k not in seen:
+                seen.add(k); out.append(self._fill(wallet, r))
+        return sorted(out, key=lambda f: f.time_ms), len(rows)
+
     def fills(self, wallet, start_ms=0, end_ms=None):
         rows = self._page_by_time({"type": "userFillsByTime", "user": wallet, "aggregateByTime": False},
                                   start_ms, end_ms, FILLS_PAGE_MAX, key=lambda r: (r.get("tid"), r.get("hash"), r.get("oid")))
-        fills = [Fill(wallet=wallet, time_ms=int(r["time"]), coin=r["coin"], side=r["side"],
-                      px=_f(r["px"]), sz=_f(r["sz"]), dir=r.get("dir", ""),
-                      start_position=_f(r.get("startPosition")), closed_pnl=_f(r.get("closedPnl")),
-                      fee=_f(r.get("fee")), builder_fee=_f(r.get("builderFee")),
-                      oid=int(r.get("oid", 0)), tid=int(r.get("tid", 0)),
-                      liquidation=bool(r.get("liquidation")))
-                 for r in rows]
+        fills = [self._fill(wallet, r) for r in rows]
         cov = Coverage(wallet, "fills", fills[0].time_ms if fills else None,
                        fills[-1].time_ms if fills else None, len(fills), truncated=False)
         # Live run (2026-12-06): paging userFillsByTime from 0 returned up to ~49k fills, so the documented

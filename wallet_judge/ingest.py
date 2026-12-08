@@ -34,23 +34,31 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
     store.add_wallet(wallet, now_ms=now_ms)
 
     progress(f"{wallet[:10]} start")
-    prev = store.coverage(wallet, "fills")
-    since = store.last_time("fills", wallet) or 0
-    if prev is not None and prev.truncated and any("most recent" in n for n in prev.notes):
-        since = 0   # re-judge wallets flagged under the old (wrong) 10k-cap rule
-    fills, cov = provider.fills(wallet, start_ms=since)
-    store.put_fills(fills)
+    # Durable, page-by-page collection with coverage intervals (2026-12-08). Each page is written before the next
+    # is requested; the pass resumes from the first hole; a wallet with no intervals yet is back-filled from the
+    # exchange's oldest available fill. Old `since = last fill` logic is replaced by coverage arithmetic.
+    from .fillcov import collect_fills
+    had_intervals = bool(store.fill_intervals(wallet))
+    res = collect_fills(provider, store, wallet, now_ms, log=progress)
     all_fills = store.fills(wallet)
-    progress(f"{wallet[:10]} fills: +{len(fills)} new, {len(all_fills)} held"
-             f" ({'full history' if since == 0 else 'incremental'})")
+    progress(f"{wallet[:10]} fills: +{res['new_fills']} new, {len(all_fills)} held "
+             f"({'resume' if had_intervals else 'back-fill from oldest available'}; {res['pages']} page(s); "
+             f"coverage {'complete' if res['complete'] else 'incomplete'}, {len(res['gaps'])} gap(s), {res['status']})")
     # Truncation is re-judged from everything we hold, so an incremental run can clear a stale flag.
     mid = coins_starting_mid_position(all_fills)
-    notes = [n for n in cov.notes if not n.startswith("history")]
+    notes = []
     if mid:
         notes.append(f"history starts mid-position in {len(mid)} coin(s) "
                      f"({', '.join(mid[:8])}{'…' if len(mid) > 8 else ''}): earlier fills not returned")
+    if res["status"] == "interrupted":
+        notes.append(f"collection interrupted ({res['error']}); coverage kept, resumes next pass")
+    if not res["complete"]:
+        notes.append(f"fill coverage incomplete: {len(res['gaps'])} gap(s) between queried ranges")
     merged = Coverage(wallet, "fills", all_fills[0].time_ms if all_fills else None,
-                      all_fills[-1].time_ms if all_fills else None, len(all_fills), bool(mid), notes)
+                      all_fills[-1].time_ms if all_fills else None, len(all_fills), bool(mid), notes,
+                      covered=res["intervals"], gaps=res["gaps"], coverage_complete=res["complete"],
+                      last_pass={"status": res["status"], "pages": res["pages"], "new_fills": res["new_fills"], "at_ms": now_ms,
+                                 "truncation_events": len(store.fill_coverage_events(wallet)), "error": res["error"]})
     store.put_coverage(merged, now_ms)
 
     # Reconcile positions rebuilt from fills against the live account. A mismatch means fills are
@@ -129,7 +137,7 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
                        log=lambda m: progress(f"{wallet[:10]} 5m candles: {m}"))
 
     progress(f"{wallet[:10]} done")
-    return {"month_end_marks": marks, "wallet": wallet, "new_fills": len(fills), "total_fills": len(all_fills),
+    return {"month_end_marks": marks, "wallet": wallet, "new_fills": res["new_fills"], "total_fills": len(all_fills),
             "truncated": merged.truncated, "completeness": merged.completeness, "funding": len(funding), "ledger": len(ledger), "equity_points": eq_n}
 
 

@@ -68,6 +68,11 @@ CREATE TABLE IF NOT EXISTS copy_fit_cache (wallet TEXT, equity_value REAL, windo
 -- Queue-order rollout (additive, 2026-12-08): which legacy wallets were opted into the banded order, and the exact
 -- priority/reasons they had before, so the one-time re-prioritisation is auditable and reversible.
 CREATE TABLE IF NOT EXISTS priority_optin (address TEXT PRIMARY KEY, run_id TEXT, time_ms INTEGER);
+-- Fill coverage (additive, 2026-12-08): the merged, disjoint time ranges each wallet's fills have been queried and
+-- answered for, plus truncation events the collector could not page past.
+CREATE TABLE IF NOT EXISTS fill_coverage (wallet TEXT, start_ms INTEGER, end_ms INTEGER, PRIMARY KEY (wallet, start_ms));
+CREATE TABLE IF NOT EXISTS fill_coverage_events (wallet TEXT, time_ms INTEGER, kind TEXT, detail TEXT,
+    PRIMARY KEY (wallet, time_ms, kind));
 CREATE TABLE IF NOT EXISTS priority_audit (run_id TEXT, address TEXT, old_priority REAL, old_reasons TEXT,
     new_priority REAL, new_reasons TEXT, time_ms INTEGER, PRIMARY KEY (run_id, address));
 """
@@ -445,6 +450,26 @@ class Store:
         r = self.db.execute("SELECT computed_ms, data FROM copy_fit_cache WHERE wallet=? AND equity_value=? AND window_days=?",
                             (wallet, float(equity_value), int(window_days))).fetchone()
         return (r[0], json.loads(r[1])) if r else None
+
+    # ---- fill coverage intervals -----------------------------------------------------------------------
+    def fill_intervals(self, wallet: str) -> list:
+        return [[a, b] for a, b in self.db.execute("SELECT start_ms, end_ms FROM fill_coverage WHERE wallet=? ORDER BY start_ms", (wallet,))]
+
+    def add_fill_interval(self, wallet: str, start_ms: int, end_ms: int):
+        """Merge [start_ms, end_ms] into the wallet's intervals, in one transaction."""
+        from .fillcov import merge
+        iv = merge(self.fill_intervals(wallet) + [[start_ms, end_ms]])
+        with self.db:
+            self.db.execute("DELETE FROM fill_coverage WHERE wallet=?", (wallet,))
+            self.db.executemany("INSERT INTO fill_coverage VALUES (?,?,?)", [(wallet, a, b) for a, b in iv])
+
+    def add_fill_coverage_event(self, wallet: str, time_ms: int, kind: str, detail: str):
+        self.db.execute("INSERT OR IGNORE INTO fill_coverage_events VALUES (?,?,?,?)", (wallet, time_ms, kind, detail))
+        self.db.commit()
+
+    def fill_coverage_events(self, wallet: str) -> list:
+        return [{"time_ms": t, "kind": k, "detail": d} for t, k, d in
+                self.db.execute("SELECT time_ms, kind, detail FROM fill_coverage_events WHERE wallet=? ORDER BY time_ms", (wallet,))]
 
     # ---- queue-order rollout (opt-in + audit) -------------------------------------------------------
     def optin_addresses(self) -> set:

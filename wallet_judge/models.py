@@ -115,6 +115,13 @@ class Coverage:
     truncated: bool                 # True = definitely missing older data
     notes: list[str] = field(default_factory=list)
     completeness: str = "unknown"   # complete | possibly_truncated | truncated | unknown
+    # Coverage arithmetic (2026-12-08, fills only): the time ranges actually queried and answered, the holes between
+    # them, and whether one range runs from the exchange's oldest available fill to the present. None = not tracked
+    # yet (rows written before this field existed).
+    covered: list = field(default_factory=list)
+    gaps: list = field(default_factory=list)
+    coverage_complete: Optional[bool] = None
+    last_pass: Optional[dict] = None
 
 
 @dataclass(frozen=True)

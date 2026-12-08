@@ -59,6 +59,12 @@ Live calls need a machine that can reach `api.hyperliquid.xyz` (your Mac).
   insufficient (<6 months) → negative (median ≤ 0 and total ≤ 0) → one_month_driven (best month > 50% of
   positive months, or mean without best ≤ 0) → volatile (worst month loses more than the median positive month
   gains) → sustained (≥ 0.67 positive, median > 0, mean without best > 0) → mixed.
+- **Fill collection is durable and coverage-tracked** (2026-12-08, from the Apex Wallet Judge design): each
+  `userFillsByTime` page is written before the next is requested; the queried-and-answered time ranges are kept as
+  merged intervals in `fill_coverage` (`coverage.covered`, `coverage.gaps`, `coverage.coverage_complete`); a pass
+  resumes from the first hole; a wallet with no intervals is back-filled once from the exchange's oldest available
+  fill; a full page inside one millisecond is recorded as a truncation event (`fill_coverage_events`), never skipped
+  silently. `coverage_complete` is arithmetic (one interval from 0 to now), separate from the signals below.
 - **Fill-history completeness** (per wallet, re-judged from the whole local cache on every `ingest`):
   `truncated` when some coin's earliest fill we hold already had a position open, so older fills exist that
   the API did not return; `complete` when the earliest fill is within 14 days of the account's first observed
