@@ -394,6 +394,21 @@ def tier2_one(store: Store, provider: HyperliquidProvider, c: Candidate, now_ms:
 
 
 # ---- the scheduled run -------------------------------------------------------------------------
+def _write_tier2_ledger(store: Store, run_id: str, started: int, ended: int, out: dict, done: dict, caps: dict,
+                        status: str, backlog_by_group: Optional[dict] = None, backlog_total: int = 0) -> None:
+    """Upsert this run's Tier-2 ledger rows (total + per group) and a provisional pipeline row. Called after every
+    consumed slot with status 'running' and once at the end with 'complete'; same run_id keys, so day_counts()
+    always sees the current totals and a crashed run is visible as a 'running' row that never completed."""
+    store.put_run(run_id + "-t2", "tier2", started, ended, out["tier2"], 0, 0.0, backlog_total,
+                  any(h.startswith("tier2") for h in out["cap_hit"]), {"status": status})
+    for g in TIER2_GROUPS:        # the per-group ledger the reserved caps are enforced from
+        store.put_run(run_id + f"-t2-{g}", f"tier2_{g}", started, ended, done[g], 0, 0.0,
+                      (backlog_by_group or {}).get(g, 0), f"tier2_{g}" in out["cap_hit"], {"cap": caps[g], "status": status})
+    if status == "running":
+        store.put_run(run_id, "pipeline", started, ended, out["tier1"] + out["tier2"], out["failures"], 0.0, 0, bool(out["cap_hit"]),
+                      {**out, "status": "running", "tier2_by_group": dict(done), "tier2_caps": caps})
+
+
 def recover_stale(store: Store, now_ms: int) -> int:
     n = 0
     for c in store.candidates(status="evaluating"):
@@ -503,6 +518,10 @@ def run_pipeline(store: Store, settings: Settings, provider: Optional[Hyperliqui
         out["tier2"] += 1; room[g] -= 1; done[g] += 1
         if c2.status == "failed":
             out["failures"] += 1
+        # Ledger-as-you-go (2026-12-08): the cap rows are upserted after EVERY consumed slot, so a run that dies
+        # mid-way (two did: 2026-12-06 UnboundLocalError, 2026-12-07 database locked, both needing hand-written
+        # reconciliation rows) still leaves today's count correct and the next hourly run cannot exceed the caps.
+        _write_tier2_ledger(store, run_id, started, now_ms, out, done, caps, status="running")
     out["tier2_by_group"] = done
     out["tier2_caps"] = caps
     queued = store.candidates(status="queued")
@@ -513,11 +532,8 @@ def run_pipeline(store: Store, settings: Settings, provider: Optional[Hyperliqui
     ended = started + int(out["runtime_s"] * 1000)
     # one ledger row per tier so the daily caps can be enforced across runs
     store.put_run(run_id + "-t1", "tier1", started, ended, out["tier1"], 0, 0.0, out["backlog"]["tier1_pending"], "tier1" in out["cap_hit"], {})
-    store.put_run(run_id + "-t2", "tier2", started, ended, out["tier2"], 0, 0.0, out["backlog"]["queued"],
-                  any(h.startswith("tier2") for h in out["cap_hit"]), {})
-    for g in TIER2_GROUPS:        # the per-group ledger the reserved caps are enforced from
-        store.put_run(run_id + f"-t2-{g}", f"tier2_{g}", started, ended, done[g], 0, 0.0, out["backlog_by_group"][g],
-                      f"tier2_{g}" in out["cap_hit"], {"cap": caps[g]})
+    _write_tier2_ledger(store, run_id, started, ended, out, done, caps, status="complete",
+                        backlog_by_group=out["backlog_by_group"], backlog_total=out["backlog"]["queued"])
     store.put_run(run_id, "pipeline", started, ended, out["tier1"] + out["tier2"], out["failures"], out["api_weight"],
                   sum(out["backlog"].values()), bool(out["cap_hit"]), out)
     if out["cap_hit"]:

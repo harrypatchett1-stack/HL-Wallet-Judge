@@ -71,7 +71,7 @@ class Reservation(unittest.TestCase):
         self.assertEqual((per_kind["tier2_wallets"], per_kind["tier2_vaults"], per_kind["tier2"]), (1, 1, 2))   # total row still written
         self.assertEqual(self.store.day_counts("tier2_wallets", NOW + DAY)[0], 1)                 # day 2 so far
         rows = {r["kind"]: r for r in self.store.runs(limit=50) if r["started_ms"] >= NOW + DAY}
-        self.assertEqual(rows["tier2_wallets"]["detail"], {"cap": 1}); self.assertEqual(rows["tier2_vaults"]["items"], 1)
+        self.assertEqual(rows["tier2_wallets"]["detail"], {"cap": 1, "status": "complete"}); self.assertEqual(rows["tier2_vaults"]["items"], 1)
 
     def test_no_perp_fills_guard_does_not_consume_a_reserved_slot(self):
         self.queue(W[:3], ROLE_WALLET, 1); self.nofills = {W[0]}
@@ -112,3 +112,48 @@ class Reservation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LedgerAsYouGo(unittest.TestCase):
+    """A run that dies mid-way must still leave today's Tier-2 count correct, so the next hourly run cannot exceed
+    the caps (the 2026-12-06/07 crashes needed hand-written reconciliation rows)."""
+    def setUp(self):
+        self.store = Store(os.path.join(tempfile.mkdtemp(), "t.sqlite"))
+        self._orig = pl.tier2_one
+
+    def tearDown(self):
+        pl.tier2_one = self._orig
+
+    def test_crash_after_first_slot_is_already_in_the_ledger(self):
+        for i, a in enumerate(W[:4]):
+            self.store.put_candidate(Candidate(a, 1, 1, status="queued", roles=ROLE_WALLET, priority=10 - i))
+        calls = []
+
+        def crashy(store, prov, c, now, *a):
+            calls.append(c.address)
+            if len(calls) == 2:
+                raise RuntimeError("process died")                                  # not a per-candidate failure: the run itself dies
+            return pl._set(store, c, now, status="evaluated")
+        pl.tier2_one = crashy
+        with self.assertRaises(RuntimeError):
+            pl.run_pipeline(self.store, S, FakeProvider(), tier1_cap=0, tier2_cap_wallets=3, tier2_cap_vaults=0, now_ms=NOW)
+        day0 = NOW - NOW % DAY
+        self.assertEqual(self.store.day_counts("tier2_wallets", day0)[0], 1)         # the consumed slot is on the books
+        rows = {r["kind"]: r for r in self.store.runs(limit=10)}
+        self.assertEqual(rows["pipeline"]["detail"]["status"], "running")             # the crash is visible, never silent
+        self.assertEqual(rows["tier2_wallets"]["detail"], {"cap": 3, "status": "running"})
+        # the next run the same day gets cap - 1, not a fresh cap
+        pl.tier2_one = lambda store, prov, c, now, *a: pl._set(store, c, now, status="evaluated")
+        out = pl.run_pipeline(self.store, S, FakeProvider(), tier1_cap=0, tier2_cap_wallets=3, tier2_cap_vaults=0, now_ms=NOW + 3_600_000)
+        self.assertEqual(out["tier2_by_group"]["wallets"], 2); self.assertIn("tier2_wallets", out["cap_hit"])
+        self.assertEqual(self.store.day_counts("tier2_wallets", day0)[0], 3)
+        done = {r["kind"]: r for r in self.store.runs(limit=10) if r["started_ms"] == NOW + 3_600_000}
+        self.assertEqual(done["tier2_wallets"]["detail"]["status"], "complete")
+
+    def test_clean_run_ledger_is_unchanged_in_shape(self):
+        self.store.put_candidate(Candidate(W[0], 1, 1, status="queued", roles=ROLE_WALLET, priority=5))
+        pl.tier2_one = lambda store, prov, c, now, *a: pl._set(store, c, now, status="evaluated")
+        pl.run_pipeline(self.store, S, FakeProvider(), tier1_cap=0, tier2_cap_wallets=2, tier2_cap_vaults=0, now_ms=NOW)
+        kinds = sorted(r["kind"] for r in self.store.runs(limit=10))
+        self.assertEqual(kinds, ["pipeline", "tier1", "tier2", "tier2_vaults", "tier2_wallets"])   # one row per kind, no leftovers
+        self.assertEqual({r["kind"]: r["items"] for r in self.store.runs(limit=10)}["tier2_wallets"], 1)
