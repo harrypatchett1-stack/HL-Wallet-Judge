@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- PREPARED, NOT LOADED (Harry, 2026-12-06). Hourly bounded Tier 0/1/2 pass; the daily caps
-     (WJ_TIER1_DAILY_CAP=5000, WJ_TIER2_DAILY_CAP=20) are enforced across runs via run_log, never silently.
-     Runs REST calls through the single WeightLimiter; keep it the ONLY scheduled REST caller besides ingest. -->
+<!-- PREPARED, NOT LOADED (Harry, 2026-12-06; validated 2026-12-08). Hourly bounded Tier 0/1/2 pass. Daily caps
+     come from Settings (WJ_TIER1_DAILY_CAP=5000; Tier 2 reserved 15 individual wallets / 1 vault) and are enforced
+     ACROSS runs via run_log, so an hourly cadence cannot exceed them. launchd never starts a second instance of
+     this label while one is running; discover-run also defers (exit 0, run_log kind pipeline_deferred) while the
+     daily ingest holds its lock, so only one scheduled REST caller is active at a time. Failed candidates back off
+     per attempt (_due) and are retried by later runs; a run that dies leaves `evaluating` rows that the next run
+     recovers after 2h. Install:
+       cp scripts/com.hlwalletjudge.discover-run.plist ~/Library/LaunchAgents/
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.hlwalletjudge.discover-run.plist
+     Stop: launchctl bootout gui/$(id -u)/com.hlwalletjudge.discover-run -->
 <plist version="1.0">
 <dict>
     <key>Label</key><string>com.hlwalletjudge.discover-run</string>

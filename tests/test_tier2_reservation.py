@@ -95,7 +95,7 @@ class Reservation(unittest.TestCase):
         self.assertEqual(out["tier2_by_group"], {"wallets": 2, "vaults": 0}); self.assertEqual(self.store.candidate(A[22]).status, "queued")
 
     def test_cap_sources_settings_env_and_legacy_split(self):
-        self.assertEqual(pl.tier2_caps(S), {"wallets": 15, "vaults": 5})
+        self.assertEqual(pl.tier2_caps(S), {"wallets": 15, "vaults": 1})          # settings defaults: 15 wallets, 1 vault (2026-12-08)
         self.assertEqual(pl.tier2_caps(replace(S, tier2_daily_cap_wallets=7, tier2_daily_cap_vaults=3)), {"wallets": 7, "vaults": 3})
         self.assertEqual(pl.tier2_caps(S, tier2_cap=20), {"wallets": 15, "vaults": 5})
         self.assertEqual(pl.tier2_caps(S, tier2_cap=4), {"wallets": 3, "vaults": 1})
@@ -107,7 +107,7 @@ class Reservation(unittest.TestCase):
             st = settings(); self.assertEqual((st.tier2_daily_cap_wallets, st.tier2_daily_cap_vaults), (11, 2))
         finally:
             del os.environ["WJ_TIER2_DAILY_CAP_WALLETS"], os.environ["WJ_TIER2_DAILY_CAP_VAULTS"]
-        self.assertEqual((settings().tier2_daily_cap_wallets, settings().tier2_daily_cap_vaults), (15, 5))
+        self.assertEqual((settings().tier2_daily_cap_wallets, settings().tier2_daily_cap_vaults), (15, 1))   # default vault cap 1 while vaults are blocked (2026-12-08)
 
 
 if __name__ == "__main__":

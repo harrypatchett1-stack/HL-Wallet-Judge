@@ -107,15 +107,12 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
     store.put_coverage(merged, now_ms)
 
     progress(f"{wallet[:10]} completeness: {merged.completeness}")
-    eq, ecov = provider.equity_history(wallet)
-    store.put_equity(eq)
-    # Our own observation, so month-start coverage builds up over time for tracked wallets.
-    try:
-        store.put_equity([provider.current_equity(wallet)])
-    except Exception as e:  # noqa: BLE001 - snapshot is best-effort; history above still stands
-        ecov.notes.append(f"live snapshot failed: {e}")
-    store.put_coverage(ecov, now_ms)
-    progress(f"{wallet[:10]} equity: {len(eq)} history point(s) + live snapshot")
+    # Equity stage = the same light pass the daily job runs for every tracked wallet (daily.capture_equity):
+    # the exchange's series + our own all-dex snapshot, so month-start coverage builds up over time.
+    from .daily import capture_equity
+    eqr = capture_equity(provider, store, wallet, now_ms)
+    eq_n = eqr["history_points"]
+    progress(f"{wallet[:10]} equity: {eq_n} history point(s) + live snapshot{'' if eqr['snapshot'] else ' (snapshot failed)'}")
 
     try:
         marks = fetch_month_end_marks(provider, store, all_fills, now_ms)
@@ -133,7 +130,7 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
 
     progress(f"{wallet[:10]} done")
     return {"month_end_marks": marks, "wallet": wallet, "new_fills": len(fills), "total_fills": len(all_fills),
-            "truncated": merged.truncated, "completeness": merged.completeness, "funding": len(funding), "ledger": len(ledger), "equity_points": len(eq)}
+            "truncated": merged.truncated, "completeness": merged.completeness, "funding": len(funding), "ledger": len(ledger), "equity_points": eq_n}
 
 
 def fetch_month_end_marks(provider: DataProvider, store: Store, fills, now_ms: int) -> int:

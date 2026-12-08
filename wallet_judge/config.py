@@ -28,7 +28,12 @@ class Settings:
     # vault role), 5 for vault entities. Strict - unused slots never move between groups, so the guarantee that
     # individual wallets get checked holds even while vault entities outrank them in the queue.
     tier2_daily_cap_wallets: int = 15
-    tier2_daily_cap_vaults: int = 5
+    # Vault slots reduced to 1/day (Harry, 2026-12-08) while vault flows are unclassified and vaults are blocked
+    # from recommendation; raise WJ_TIER2_DAILY_CAP_VAULTS once vault accounting is resolved.
+    tier2_daily_cap_vaults: int = 1
+    # Daily job (decoupled 2026-12-08): light equity pass for every tracked wallet every day; a FULL refresh
+    # (fills, funding, ledger, marks, candles, report) per wallet every `full_refresh_days`, spread across the week.
+    full_refresh_days: int = 7
 
 
 def settings() -> Settings:
@@ -42,5 +47,6 @@ def settings() -> Settings:
         tier1_daily_cap=int(os.environ.get("WJ_TIER1_DAILY_CAP", "5000")),
         tier2_daily_cap=int(os.environ.get("WJ_TIER2_DAILY_CAP", "20")),
         tier2_daily_cap_wallets=int(os.environ.get("WJ_TIER2_DAILY_CAP_WALLETS", "15")),
-        tier2_daily_cap_vaults=int(os.environ.get("WJ_TIER2_DAILY_CAP_VAULTS", "5")),
+        tier2_daily_cap_vaults=int(os.environ.get("WJ_TIER2_DAILY_CAP_VAULTS", "1")),
+        full_refresh_days=int(os.environ.get("WJ_FULL_REFRESH_DAYS", "7")),
     )

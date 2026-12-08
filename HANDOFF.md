@@ -141,6 +141,12 @@ will start blocking as equity coverage grows.
   state/source_equity_history files are `portfolio` series merged across perp AND combined (spot+perp) periods;
   the 29 timestamps shared with our store disagree on value for 0x73ca19b1, scope cannot be separated per point,
   and they add no month-start points - NOT imported. Exchange endpoints offer no other historical account value.
+- DONE 2026-12-08 (Harry approved): daily job decoupled - `wallet_judge/daily.py` + `ingest-daily` (light equity
+  pass for all tracked wallets daily; full refresh per wallet every 7 days, ceil(n/7) per day oldest-first; locks
+  under ~/Library/Logs/hl-wallet-judge/*.lock; measured weight/runtime/RSS in run_log). `scripts/daily_ingest.sh`
+  now calls `ingest-daily`; the launchd schedule itself is unchanged. Vault Tier-2 cap default -> 1.
+  discover-run defers while the ingest lock is held and never overlaps itself. First real measurement of the light
+  pass will be tomorrow's 09:00 run (estimate: ~42 weight and 1-2 s per wallet; 29 wallets ~1.2k weight, ~1 min).
 - The self-send rule (ee7437a) is already in this branch's history and live in the working tree; the only hold is on
   PUSHING. The 4 remaining "unclassifiable ledger event" months are vault events, not sends.
 

@@ -28,6 +28,9 @@ if [ -z "$WALLETS" ]; then
 fi
 
 echo "$(stamp) ingest start: $(echo "$WALLETS" | wc -w | tr -d ' ') wallet(s)" >> "$LOG"
-# shellcheck disable=SC2086
-"$PY" -m wallet_judge.cli ingest $WALLETS >> "$LOG" 2>&1
+# Decoupled 2026-12-08 (Harry approved): a light equity pass for EVERY tracked wallet every day (portfolio +
+# all-dex snapshot), and a full fills/funding/ledger/marks/candles/report refresh per wallet about weekly,
+# spread evenly across the week. `ingest-daily` reads the wallet list from the store, holds the ingest lock so
+# the hourly discover-run defers while it runs, and logs measured API weight / runtime / peak RSS to run_log.
+"$PY" -m wallet_judge.cli ingest-daily >> "$LOG" 2>&1
 echo "$(stamp) ingest exit=$?" >> "$LOG"

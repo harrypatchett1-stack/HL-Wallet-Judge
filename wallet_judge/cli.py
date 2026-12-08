@@ -110,9 +110,13 @@ def main(argv=None):
     dr.add_argument("--tier1-cap", type=int, default=None)
     dr.add_argument("--tier2-cap", type=int, default=None, help="legacy total; split 3:1 wallets:vaults")
     dr.add_argument("--tier2-cap-wallets", type=int, default=None); dr.add_argument("--tier2-cap-vaults", type=int, default=None)
+    dr.add_argument("--ignore-locks", action="store_true", help="run even if the daily ingest / another discover-run holds its lock")
     sub.add_parser("discover-yield-report", help="read-only: does the copyability screen predict what full checks find?")
     rp = sub.add_parser("discover-reprioritise", help="opt legacy queued individual wallets into the banded order (dry run unless --apply)")
     rp.add_argument("--apply", action="store_true"); rp.add_argument("--revert", default=None, metavar="RUN_ID")
+    idp = sub.add_parser("ingest-daily", help="light equity pass for every tracked wallet + weekly-spread full refreshes (the scheduled daily job)")
+    idp.add_argument("--full-every-days", type=int, default=None); idp.add_argument("--full-per-day", type=int, default=None)
+    idp.add_argument("--force-full", nargs="*", default=None, help="wallets to fully refresh today regardless of age")
     da = sub.add_parser("discover-add", help="add a wallet manually as a candidate")
     da.add_argument("address"); da.add_argument("--note", default="")
     a = p.parse_args(argv)
@@ -144,6 +148,31 @@ def main(argv=None):
             print(f"report cache FAILED: {e}", file=sys.stderr)
         return 1 if failed else 0
 
+    if a.cmd == "ingest-daily":
+        from .config import settings as _settings
+        from .daily import acquire_lock, lock_path, release_lock, run_daily
+        from .discovery.pipeline import CachedDexProvider, MeteredLimiter
+        from .ingest import progress
+        cfg_d = _settings()
+        lp = lock_path("ingest")
+        if not acquire_lock(lp):
+            progress(f"ingest-daily: another daily job holds {lp}; exiting"); return 2
+        try:
+            metered = CachedDexProvider(limiter=MeteredLimiter())        # measured API weight, one dex-list fetch per run
+
+            def report_fn(wallets):
+                reps = compute_reports(store, metered, cfg, a.mode, wallets=wallets, now_ms=now_ms)
+                for r in reps:
+                    store.put_report_cache(r["wallet"], r, now_ms)
+                progress(f"report cache: {len(reps)} wallet(s) stored")
+                return len(reps)
+            res = run_daily(metered, store, now_ms, every_days=a.full_every_days or cfg_d.full_refresh_days,
+                            per_day=a.full_per_day, force_full=a.force_full, report_fn=report_fn)
+            print(json.dumps(res, default=str), flush=True)
+            return 1 if (res["light"]["failed"] and res["light"]["ok"] == 0) else 0
+        finally:
+            release_lock(lp)
+
     if a.cmd and a.cmd.startswith("discover"):
         from .config import settings as _settings
         from .discovery import pipeline as _pl, sources as _src, stream as _stream
@@ -162,8 +191,22 @@ def main(argv=None):
         if a.cmd == "discover-import-vaults":
             print(json.dumps(_src.import_vault_leaders(store, limit=a.limit, now_ms=now_ms))); return 0
         if a.cmd == "discover-run":
-            res = _pl.run_pipeline(store, cfg_d, tier1_cap=a.tier1_cap, tier2_cap=a.tier2_cap, now_ms=now_ms, log=progress,
-                                   tier2_cap_wallets=a.tier2_cap_wallets, tier2_cap_vaults=a.tier2_cap_vaults)
+            from .daily import acquire_lock, lock_held, lock_path, release_lock
+            held = lock_held(lock_path("ingest"))
+            if held and not a.ignore_locks:
+                # One REST caller at a time: each process has its own 960/min limiter, so two together could exceed the
+                # exchange's 1,200/min. The hourly schedule simply retries next hour; the caps are per day, not per run.
+                progress(f"discover-run deferred: daily ingest running (pid {held['pid']})")
+                store.put_run(f"deferred-{now_ms}", "pipeline_deferred", now_ms, now_ms, 0, 0, 0.0, 0, False, {"reason": "ingest lock held", "pid": held["pid"]})
+                print(json.dumps({"deferred": True, "reason": "ingest lock held", "pid": held["pid"]})); return 0
+            rl = lock_path("discover-run")
+            if not acquire_lock(rl) and not a.ignore_locks:
+                progress("discover-run deferred: a previous discover-run is still running"); print(json.dumps({"deferred": True, "reason": "discover-run lock held"})); return 0
+            try:
+                res = _pl.run_pipeline(store, cfg_d, tier1_cap=a.tier1_cap, tier2_cap=a.tier2_cap, now_ms=now_ms, log=progress,
+                                       tier2_cap_wallets=a.tier2_cap_wallets, tier2_cap_vaults=a.tier2_cap_vaults)
+            finally:
+                release_lock(rl)
             print(json.dumps(res, default=str)); return 0
         if a.cmd == "discover-stream":
             seeds = store.wallets()

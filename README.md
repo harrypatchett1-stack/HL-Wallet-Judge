@@ -117,7 +117,7 @@ spends a bounded API budget: **Tier 1** (one `portfolio` call + an all-dex equit
 longevity evidence from the exchange's weekly P&L series - **labelled a proxy, never mixed with fill-derived
 numbers**; **Tier 2** is the existing full ingest and the approved scoring (~1,800 weight, ~1 min). Daily caps
 (`WJ_TIER1_DAILY_CAP=5000`; Tier 2 **reserved per group**: `WJ_TIER2_DAILY_CAP_WALLETS=15` for individual wallets and
-`WJ_TIER2_DAILY_CAP_VAULTS=5` for vault entities, strict - unused slots never move between groups) are enforced across
+`WJ_TIER2_DAILY_CAP_VAULTS=1` for vault entities (was 5; 1 while vaults are blocked), strict - unused slots never move between groups) are enforced across
 runs through `run_log` (`tier2_wallets` / `tier2_vaults` rows) and a cap being hit is logged with the backlog. Consistency metrics (active months, positive-month share, best-month share of gains, drawdown,
 round trips) are **evidence and queue-priority inputs, not gates**; market-maker-like wallets are labelled and
 deprioritised, never removed; the only automatic screens are for non-traders (`is_vault`, `empty_account`)
@@ -131,7 +131,17 @@ python3 -m wallet_judge.cli discover-run --tier1-cap 25 --tier2-cap-wallets 3 --
 python3 -m wallet_judge.cli discover-add 0xWALLET --note "why"
 ```
 
-`scripts/com.hlwalletjudge.discover-{stream,run}.plist` are prepared but **not loaded**.
+`scripts/com.hlwalletjudge.discover-{stream,run}.plist` are prepared but **not loaded**. Enable the hourly discovery
+cycle with `cp scripts/com.hlwalletjudge.discover-run.plist ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u)
+~/Library/LaunchAgents/com.hlwalletjudge.discover-run.plist`; it defers while the daily ingest holds its lock.
+
+**Daily job (decoupled 2026-12-08).** `ingest-daily` (run by the 09:00 launchd job) gives every tracked wallet a light
+equity pass each day - one `portfolio` read (the exchange's 2-hourly/daily/weekly account-value series, exchange
+timestamps, all perp dexes) plus one live all-dex snapshot, ~42 weight per wallet - and a full fills/funding/ledger/
+marks/candles/report refresh per wallet every `WJ_FULL_REFRESH_DAYS` (7), oldest-first, at most ceil(n/7) a day so
+the week's work is spread. A light pass writes only equity points; a wallet's completed full check is unchanged
+until its own refresh. Measured API weight, runtime and peak RSS go to `run_log` (`equity_light`, `ingest_full`).
+Vault Tier-2 slots are 1/day (`WJ_TIER2_DAILY_CAP_VAULTS`) while vault flows are unclassified.
 
 ## Wallet Manager (primary page)
 
