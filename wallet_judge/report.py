@@ -82,8 +82,13 @@ def compute_reports(store: Store, provider, cfg: SizingConfig, mode: str = "hist
     assets = provider.assets() if my_eq.snaps else {}
     if assets:
         # Wallet Manager (approved 2026-12-07): keep the universe so copyability can be recomputed offline
-        # when Harry's equity changes - no extra API call, the ingest already fetched it.
-        store.put_asset_universe(assets, now_ms)
+        # when Harry's equity changes - no extra API call, the ingest already fetched it. Best effort: a failed
+        # write here must never fail the wallet evaluation that called us (it did once, on a lock, 2026-12-08).
+        try:
+            store.put_asset_universe(assets, now_ms)
+        except Exception as e:  # noqa: BLE001
+            import sys
+            print(f"asset universe not stored: {e}", file=sys.stderr)
     c4h = store.candles("4h")
     vindex = VelocityIndex(c4h) if c4h else None
     return [wallet_report(store, w, my_eq, assets, cfg, now_ms, equity_cfg=equity_cfg, velocity_index=vindex)

@@ -74,3 +74,38 @@ class Storage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Concurrency(unittest.TestCase):
+    def test_store_opens_in_wal_mode_and_a_reader_does_not_block_a_writer(self):
+        import sqlite3 as sq
+        from wallet_judge.models import Candidate
+        path = os.path.join(tempfile.mkdtemp(), "c.sqlite")
+        a = Store(path)
+        self.assertEqual(a.db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        self.assertEqual(a.db.execute("PRAGMA busy_timeout").fetchone()[0], 30000)
+        a.replace_ledger(W, [LedgerEvent(W, T0 + i, "deposit", 1.0, 1.0) for i in range(500)])
+        cur = a.db.execute("SELECT time_ms FROM ledger WHERE wallet=?", (W,)); next(cur)      # reader mid-statement
+        b = Store(path)
+        b.db.execute("PRAGMA busy_timeout=500")                                               # fail fast if blocked
+        b.put_candidate(Candidate("0x" + "b" * 40, 1, 1, status="queued"))                     # writer commits while the read is open
+        self.assertEqual(len(list(cur)), 499)
+        self.assertIsNotNone(b.candidate("0x" + "b" * 40))
+
+    def test_asset_universe_write_failure_does_not_fail_the_report_run(self):
+        from wallet_judge.copying.sizing import SizingConfig
+        from wallet_judge.models import AssetMeta
+        from wallet_judge.report import compute_reports
+        store = Store(os.path.join(tempfile.mkdtemp(), "t.sqlite"))
+        store.add_my_equity(T0, 3000.0)
+        store.put_asset_universe = lambda *a, **k: (_ for _ in ()).throw(sq_err("database is locked"))
+
+        class P:
+            def assets(self):
+                return {"BTC": AssetMeta("BTC", 4, 50, False)}
+        self.assertEqual(compute_reports(store, P(), SizingConfig(), "historical", wallets=[], now_ms=T0), [])
+
+
+def sq_err(msg):
+    import sqlite3 as sq
+    return sq.OperationalError(msg)

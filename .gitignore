@@ -4,3 +4,5 @@ __pycache__/
 *.sqlite-journal
 .venv/
 .claude/
+*.sqlite-wal
+*.sqlite-shm

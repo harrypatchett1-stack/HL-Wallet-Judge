@@ -71,6 +71,14 @@ CREATE TABLE IF NOT EXISTS copy_fit_cache (wallet TEXT, equity_value REAL, windo
 class Store:
     def __init__(self, path: str):
         self.db = sqlite3.connect(path)
+        # WAL (2026-12-08): the web app, the daily ingest and the pipeline are separate processes on one file; in rollback
+        # mode a long read blocks a writer's commit (observed: a Tier-2 evaluation failed with 'database is locked' while a
+        # report was being read). WAL lets readers and the single writer proceed; 30s busy timeout covers the rest.
+        try:
+            self.db.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.DatabaseError:
+            pass                                   # read-only or locked file: keep going in the existing mode
+        self.db.execute("PRAGMA busy_timeout=30000")
         self.db.executescript(SCHEMA)
         self._migrate()
 
