@@ -284,6 +284,32 @@ def candidate_counts(store: Store) -> dict:
             "total": sum(by_status.values()), "by_role": by_role, "by_entity_status": by_role_status}
 
 
+def fill_coverage_summary(cov, truncations: int = 0) -> dict:
+    """Collection coverage for the Trades banner, from the stored Coverage fields only. Three states:
+    complete (one queried range from HL's OLDEST CURRENTLY AVAILABLE fill to the last pass - not lifetime; lifetime is
+    what the separate completeness signal judges), incomplete (gaps and/or known truncations), not_tracked (coverage
+    rows written before interval tracking existed)."""
+    if cov is None or getattr(cov, "coverage_complete", None) is None:
+        return {"state": "not_tracked", "gaps": None, "truncations": None, "covered_from_ms": None, "covered_to_ms": None,
+                "text": "Collection coverage: not yet tracked (recorded from this wallet's next full refresh)."}
+    iv = cov.covered or []
+    cf, ct = (iv[0][0], iv[-1][1]) if iv else (None, None)
+    last = cov.last_pass or {}
+    trunc = truncations if truncations else int(last.get("truncation_events") or 0)
+    if cov.coverage_complete:
+        return {"state": "complete", "gaps": 0, "truncations": 0, "covered_from_ms": cf, "covered_to_ms": ct,
+                "text": "Collection coverage: complete from HL's oldest currently available fill to the last pass "
+                        "(every queried range answered; lifetime completeness is judged separately below)."}
+    n = len(cov.gaps or [])
+    parts = [f"{n} unqueried gap(s)"] if n else []
+    if trunc:
+        parts.append(f"{trunc} known truncation(s): fills beyond a full page inside one millisecond are unobtainable")
+    if last.get("status") == "interrupted":
+        parts.append("last pass interrupted; resumes next refresh")
+    return {"state": "incomplete", "gaps": n, "truncations": trunc, "covered_from_ms": cf, "covered_to_ms": ct,
+            "text": "Collection coverage: incomplete - " + ("; ".join(parts) if parts else "queried ranges do not yet reach the present") + "."}
+
+
 def trade_view(store: Store, address: str, fills_limit: int = 200, fills_offset: int = 0) -> Optional[dict]:
     """Round trips, open positions and raw fills - framed by what the public fills DO cover. Never implies
     the full account: the banner carries completeness, the covered window, and the live reconciliation."""
@@ -297,10 +323,15 @@ def trade_view(store: Store, address: str, fills_limit: int = 200, fills_offset:
     rts = build_round_trips(perp)
     marks = store.latest_marks()
     pos = positions_at(perp, 2 ** 62)
+    fc = fill_coverage_summary(cov, len(store.fill_coverage_events(a)))
+    # the structured coverage line replaces the free-text coverage notes the collector writes, to avoid saying it twice
+    notes = [n for n in (cov.notes if cov else []) if not n.startswith(("fill coverage incomplete", "collection interrupted"))
+             and "same-millisecond page truncation" not in n]
     return {
         "banner": {"source": "public Hyperliquid perp fills via userFillsByTime", "fills_from_ms": fills[0].time_ms,
                    "fills_to_ms": fills[-1].time_ms, "perp_fills": len(perp),
-                   "completeness": cov.completeness if cov else "unknown", "coverage_notes": cov.notes if cov else [],
+                   "completeness": cov.completeness if cov else "unknown", "coverage_notes": notes,
+                   "fill_coverage": fc,
                    "reconciliation": recon, "scope": "HIP-3 dexes included; spot and other venues excluded",
                    "pnl_caption": "realised P&L on observed perp fills - not account P&L"},
         "round_trips": [{"coin": r.coin, "direction": r.direction, "open_ms": r.open_ms, "close_ms": r.close_ms,

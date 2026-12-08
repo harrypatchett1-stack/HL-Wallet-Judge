@@ -83,3 +83,46 @@ class CandidatesApi(unittest.TestCase):
         self.assertEqual(api.compare(self.store, [A[0], A[7]])[0]["address"], A[0])
         with self.assertRaises(ValueError):
             api.decide(self.store, {"address": A[0], "decision": "nope"})
+
+
+class TradesCoverageBanner(unittest.TestCase):
+    """The Trades banner tells collection coverage apart from lifetime completeness, in all four states."""
+    def setUp(self):
+        from wallet_judge.models import Fill
+        self.store = Store(os.path.join(tempfile.mkdtemp(), "t.sqlite")); self.w = A[0]
+        self.store.put_fills([Fill(self.w, 1_796_000_000_000 + i, "BTC", "B", 1.0, 1.0, "Open Long", 0.0, 0.0, 0.0, 0.0, i, i, False) for i in range(3)])
+
+    def cov(self, **kw):
+        c = Coverage(self.w, "fills", 1, 2, 3, kw.pop("truncated", False), notes=kw.pop("notes", []), completeness=kw.pop("completeness", "complete"), **kw)
+        self.store.put_coverage(c, 1); return api.trade_view(self.store, self.w)["banner"]
+
+    def test_complete_is_from_oldest_available_not_lifetime(self):
+        b = self.cov(covered=[[0, 50]], gaps=[], coverage_complete=True, last_pass={"status": "complete", "truncation_events": 0}, completeness="truncated", truncated=True)
+        self.assertEqual(b["fill_coverage"]["state"], "complete"); self.assertIn("oldest currently available", b["fill_coverage"]["text"])
+        self.assertIn("lifetime completeness is judged separately", b["fill_coverage"]["text"])
+        self.assertEqual(b["completeness"], "truncated")                                 # the lifetime signal is untouched and can disagree
+
+    def test_incomplete_with_gaps_and_interrupted_pass(self):
+        b = self.cov(covered=[[0, 10], [20, 30]], gaps=[[10, 20], [30, 50]], coverage_complete=False,
+                     last_pass={"status": "interrupted", "truncation_events": 0, "error": "429"},
+                     notes=["fill coverage incomplete: 2 gap(s) between queried ranges", "collection interrupted (429); coverage kept, resumes next pass", "positions reconciliation: 0 mismatched of 1"])
+        fc = b["fill_coverage"]
+        self.assertEqual((fc["state"], fc["gaps"], fc["truncations"]), ("incomplete", 2, 0))
+        self.assertIn("2 unqueried gap(s)", fc["text"]); self.assertIn("interrupted", fc["text"])
+        self.assertEqual(b["coverage_notes"], ["positions reconciliation: 0 mismatched of 1"])   # no duplicate messaging
+
+    def test_known_truncation_denies_completeness_and_is_counted(self):
+        self.store.add_fill_coverage_event(self.w, 5, "same_ms_truncation", "2000 fills share 5")
+        b = self.cov(covered=[[0, 50]], gaps=[], coverage_complete=False, last_pass={"status": "complete", "truncation_events": 1},
+                     notes=["1 same-millisecond page truncation(s): fills beyond a full page inside one millisecond are unobtainable, so coverage cannot be complete"])
+        fc = b["fill_coverage"]
+        self.assertEqual((fc["state"], fc["gaps"], fc["truncations"]), ("incomplete", 0, 1)); self.assertIn("1 known truncation", fc["text"])
+        self.assertEqual(b["coverage_notes"], [])
+
+    def test_legacy_row_is_not_yet_tracked(self):
+        self.store.db.execute("INSERT OR REPLACE INTO coverage VALUES (?,?,?,?)", (self.w, "fills",
+            '{"wallet": "%s", "kind": "fills", "earliest_ms": 1, "latest_ms": 2, "count": 3, "truncated": false, "notes": ["old note"], "completeness": "possibly_truncated"}' % self.w, 1)); self.store.db.commit()
+        b = api.trade_view(self.store, self.w)["banner"]
+        self.assertEqual(b["fill_coverage"]["state"], "not_tracked"); self.assertIn("next full refresh", b["fill_coverage"]["text"])
+        self.assertEqual(b["completeness"], "possibly_truncated"); self.assertEqual(b["coverage_notes"], ["old note"])
+        self.assertEqual(api.fill_coverage_summary(None)["state"], "not_tracked")
