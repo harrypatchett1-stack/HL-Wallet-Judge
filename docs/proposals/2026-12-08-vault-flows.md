@@ -87,3 +87,45 @@ Approve **Option A** now (purely additive, no API cost, no classification). Revi
 ingests have captured real `vaultWithdraw` and `vaultLeaderCommission` payloads, with a worked example per type
 before any rule is written. Keep vaults blocked in Wallet Manager until then — the UI already says so on every
 vault row.
+
+## The `vaultWithdraw` data gap — stored evidence and the smallest safe fix (added 2026-12-08)
+
+What the store holds (read-only query, 2026-12-08 06:00 UTC):
+
+| kind | events | `usdc` NULL | `perp_flow` NULL (unclassified) |
+|---|---|---|---|
+| vaultDeposit | 44,272 | 0 | 44,272 |
+| vaultWithdraw | 34,702 | **34,702 (100%)** | 34,702 |
+| vaultLeaderCommission | 13,976 | 0 | 13,976 |
+| vaultCreate | 26 | 0 | 26 |
+| vaultDistribution | 7 | 0 | 7 |
+
+Example from the vault entity `0x010461c1…703a` (deposits carry amounts, every withdrawal is blank):
+`2026-07-06 05:31 vaultDeposit $30,248.22` · `2026-07-08 02:34 vaultDeposit $30,012.21` · `2026-07-13 01:59
+vaultDeposit $30,396.77` … and all 1,329 of its `vaultWithdraw` rows have `usdc = NULL`.
+
+Why: `providers/hyperliquid.py::ledger()` keeps only three things from each event's `delta` — `type`,
+`usdc` (falling back to `usdcValue`) and the classified `perp_flow` — and the raw `delta` is discarded. Deposits
+expose `usdc`; withdrawal payloads evidently do not use that field name. (Hyperliquid's public API documentation
+describes `vaultWithdraw` deltas with fields such as `requestedUsd`, `commission`, `closingCost`, `basis` and
+`netWithdrawnUsd` — this must be confirmed from a captured payload, not assumed; no API call was made for this note.)
+The stored rows therefore cannot say how much left the vault, so even a vault-side rule (Option B above) cannot be
+written today.
+
+Smallest safe change (not implemented; proposal only):
+1. `LedgerEvent` gains an optional `raw: Optional[str] = None` (the JSON of the event's `delta`, unchanged).
+2. `ledger` table gains an additive column `raw TEXT` via the existing `_migrate()` pattern (`ALTER TABLE … ADD
+   COLUMN`); `replace_ledger()` writes it.
+3. `provider.ledger()` sets `raw=json.dumps(d)` for every event. No new request: the ledger is already fully
+   re-fetched for every tracked wallet on every ingest (500/page), so the very next scheduled run fills `raw` for
+   all ~95k events at zero extra API weight.
+4. Nothing reads `raw` yet. `usdc`, `perp_flow`, Impact % and every report stay byte-for-byte the same.
+
+Why it is safe: additive column, no existing value rewritten, no behaviour change, no classification. Storage: the
+ledger table is ~95k rows; a delta payload is ~150–300 bytes, so roughly 20–30 MB. Risk: none identified beyond
+disk use. Alternative considered and rejected: adding a second field-name fallback (e.g. `netWithdrawnUsd`) to the
+parser — that guesses a semantic (net vs requested, before/after commission) that should be read from real payloads
+first.
+
+Decision needed: approve the raw-payload capture (steps 1–4). After one scheduled ingest the actual withdrawal
+and commission payloads can be shown verbatim and Option B written with worked examples.

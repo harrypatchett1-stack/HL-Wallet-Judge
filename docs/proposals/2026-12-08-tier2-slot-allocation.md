@@ -126,3 +126,36 @@ The existing `test_pipeline` tests that assert `cap_hit == ["tier2"]` would be u
 ## Decision needed
 
 Approve as written (strict reservation), approve with roll-over, or change the 15/5 split.
+
+## Strict reservation vs roll-over — concrete slot usage (added 2026-12-08)
+
+Both variants keep `compute_priority` untouched and keep the 20/day total. They differ only in what happens to
+budget one group cannot use. Examples use today's real queue shape: 3,753 individual wallets queued, 71
+vault-related addresses queued, caps wallets=15 / vaults=5. Pipeline runs are manual today (no job loaded).
+
+| Day / situation | Strict reservation (proposed) | Roll-over |
+|---|---|---|
+| **Day 1 — plenty of both** (3,753 wallets, 71 vaults queued) | 15 wallets + 5 vaults = 20 | identical: 15 + 5 = 20 |
+| **Vault queue exhausted** (say day 15: 0 vaults due, 3,500 wallets queued) | 15 wallets; 5 slots go **unused** | 15 wallets, then the 5 spare vault slots are offered to wallets → **20 wallets** |
+| **Wallet queue exhausted** (hypothetical: 0 wallets due, 40 vaults queued) | 5 vaults; 15 slots unused | 5 vaults, then 15 spare → **20 vaults** |
+| **Guard skips** (a queued wallet turns out to have no perp fills of its own) | not counted against any budget (unchanged today) | same |
+| **Two runs in one day** (recovery-style): run 1 did 10 wallets + 5 vaults | run 2 may do 5 more wallets, 0 vaults | run 2 may do 5 more wallets, 0 vaults — roll-over only applies **within** a run to the budget the other group left unused *in that run*; it never re-opens a budget already spent earlier in the day |
+| **Operator "Evaluate next" on a vault** when vault budget for the day is spent | waits until tomorrow (stays at priority 99 in its group) | same under roll-over unless the wallet group leaves slots unused in that run |
+| **`--tier2-cap 1`** (recovery runs) | 1 wallet, 0 vaults | 1 wallet, 0 vaults; if no wallet is due, the 1 spare slot goes to a vault |
+
+Exact behaviour change versus today (one shared queue by priority):
+- Today the 20 highest-priority due candidates are checked regardless of type; with vault entities carrying the
+  +2 track-record bonus plus longevity credit, that has produced 19 vaults / 0 individual wallets.
+- Under **strict reservation**, at most 5 vaults are checked per day whatever their priority, and 15 individual
+  wallets are checked whenever at least 15 are due. Idle budget is lost for the day. Guarantee is absolute and
+  the run_log ledger is trivial to audit (two kinds, two caps).
+- Under **roll-over**, the same guarantee holds *while both queues have work*; once one queue runs dry the
+  other may take the whole 20. Day-to-day throughput is higher, but a day's result can again be 20 vaults if no
+  individual wallet is due (unlikely with 3,753 queued, but the guarantee is conditional). It adds a second pass
+  in `run_pipeline` and a third `cap_hit` state ("rolled over"), so slightly more to test.
+- Cost: vault Tier-2 checks measured ~10x the modelled weight; roll-over into vaults could spend up to 4x the
+  vault API weight of a strict day. Roll-over into wallets costs the same as any wallet day.
+
+Recommendation unchanged: **strict reservation**, because the point of the change is the individual-wallet
+guarantee and the unused-slot cost (a few vault checks a day forgone once vaults run dry) is small; roll-over can
+be added later as a one-line second pass if idle slots become a real bottleneck.
