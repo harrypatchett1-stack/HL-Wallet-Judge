@@ -15,7 +15,7 @@ from ..store import Store
 from . import pipeline as pl
 
 DAY_MS = 86_400_000
-TIERS = ("pass", "young", "small", "large", "high_turnover", "unknown")
+TIERS = ("pass", "young", "small", "large", "short_window", "high_turnover", "unknown")
 
 
 def _median(xs):
@@ -48,9 +48,12 @@ def yield_report(store: Store, top_n: int = 15) -> dict:
     (c) the copyability formula - all recomputed in memory, nothing written."""
     cands = [c for c in store.candidates() if ROLE_VAULT not in c.role_set]
     tier_of, observed = {}, {}
+    probes = store.probes()
+    import time as _t
+    now = int(_t.time() * 1000)
     for c in cands:
         t1 = store.tier1(c.address)
-        tier_of[c.address] = pl.copyability_screen(t1["metrics"] if t1 else None)["tier"]
+        tier_of[c.address] = pl.copyability_screen(t1["metrics"] if t1 else None, probes.get(c.address), now)["tier"]
         o = observed_for(store, c.address)
         if o:
             observed[c.address] = o
@@ -79,7 +82,7 @@ def yield_report(store: Store, top_n: int = 15) -> dict:
             t1 = store.tier1(c.address)
             # what-if: band every wallet that has a proxy, regardless of the staged-rollout gate
             return pl.compute_priority(s, t1["metrics"] if t1 else None, pl.profile_label(s), seeds, c.role_set,
-                                       tier1_fetched_ms=pl.ORDER_V2_SINCE_MS if t1 else None)[0]
+                                       tier1_fetched_ms=pl.ORDER_V2_SINCE_MS if t1 else None, probe=probes.get(c.address), now_ms=now)[0]
         finally:
             if prev is None:
                 os.environ.pop("WJ_QUEUE_ORDER", None)
@@ -93,6 +96,7 @@ def yield_report(store: Store, top_n: int = 15) -> dict:
     copyab = [c.address for c in sorted(queued, key=lambda c: (-score(c, "copyability"), c.first_seen_ms))[:top_n]]
     banded = sum(1 for c in queued if pl.QUEUE_ORDER_VERSION in (c.priority_reasons or ""))
     return {"individual_wallets": len(cands), "queued": len(queued), "queued_banded": banded, "queued_legacy": len(queued) - banded,
+            "probed": sum(1 for c in queued if c.address in probes), "demoted_short_window": sum(1 for c in queued if tier_of[c.address] == "short_window"),
             "checked": len(observed), "per_tier": per_tier, "queue_tiers": composition([c.address for c in queued]),
             "next_up": {"stored_priority": composition(stored), "longevity_order": composition(longevity), "copyability_order": composition(copyab)},
             "prediction": "pass: median span >= 60 days and typical clip >= $20 at the entered equity; high_turnover: < 7 days and < $5. Judge after 30 checked wallets."}

@@ -170,7 +170,11 @@ equity $5k-$2M, >= 6 proxy months, turnover proxy <= 50x/month), `young` (+300),
 `high_turnover`/`unknown` (+0). The cutoffs are **unvalidated ordering heuristics** - a turnover proxy and an equity
 band, not evidence of copyability - and they never exclude anyone, never touch vault ordering, caps, eligibility or
 the 6-month bar. Missing, null, negative or malformed proxy values make a wallet `unknown` (no band), never `pass`.
-Legacy rows (proxy fetched before the rollout) keep the old 0-12 scores until an explicitly approved re-prioritisation;
+**Window probe (2026-12-09).** Before a screened wallet (band >= 200) competes for a Tier-2 slot, the pipeline fetches
+one `userFillsByTime` page from t=0 (~120 weight, bounded by `WJ_PROBE_PER_RUN=60` per run, stored in `fill_probes`);
+if the exchange's oldest available perp fill is under 60 days old the wallet is demoted to `short_window` (band 0 -
+still queued, never excluded). Replay on the first 14 discovery-checked wallets: 9/9 window-capped high-frequency
+wallets flagged, 5/5 long-history wallets kept. Legacy rows (proxy fetched before the rollout) keep the old 0-12 scores until an explicitly approved re-prioritisation;
 `WJ_QUEUE_ORDER=longevity` restores the old formula instantly. `discover-yield-report` (read-only) shows, per tier,
 what full checks actually found - history span, fills/day, measured months, completeness, copyable share, typical
 clip - and the next-up composition under the stored, longevity and copyability orders.

@@ -161,6 +161,10 @@ will start blocking as equity coverage grows.
   history) despite turnover proxies of 13-48x/month - the turnover cutoff under-detects HF for high-equity /
   young wallets. 5 of 12 have >= 3 completed dollar months. Decision pending (not changed): tighten the proxy or
   add the one-request page-1 span probe; discovery is otherwise operating as designed.
+- DONE 2026-12-09: window probe (one page from t=0 per screened wallet, before a slot is spent; `fill_probes`;
+  `short_window` demotion to band 0; run_log kind `probe`). Decision pending for the 7-day backlog target: with the
+  measured 5,976 weight / 8.3 min per check, the 230 screened wallets need ~33 checks/day (cap is 15); all 3,779
+  queued individuals in 7 days would need ~540/day = 3.2M weight/day, above the exchange budget - not feasible.
 - The self-send rule (ee7437a) is already in this branch's history and live in the working tree; the only hold is on
   PUSHING. The 4 remaining "unclassifiable ledger event" months are vault events, not sends.
 

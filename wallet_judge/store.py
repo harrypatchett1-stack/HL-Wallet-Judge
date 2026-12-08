@@ -73,6 +73,10 @@ CREATE TABLE IF NOT EXISTS priority_optin (address TEXT PRIMARY KEY, run_id TEXT
 CREATE TABLE IF NOT EXISTS fill_coverage (wallet TEXT, start_ms INTEGER, end_ms INTEGER, PRIMARY KEY (wallet, start_ms));
 CREATE TABLE IF NOT EXISTS fill_coverage_events (wallet TEXT, time_ms INTEGER, kind TEXT, detail TEXT,
     PRIMARY KEY (wallet, time_ms, kind));
+-- Window probe (additive, 2026-12-09): one userFillsByTime page from t=0 per screened candidate, BEFORE a Tier-2 slot
+-- is spent, recording how old the exchange's oldest available perp fill is. Ordering input only.
+CREATE TABLE IF NOT EXISTS fill_probes (address TEXT PRIMARY KEY, probed_ms INTEGER, first_available_ms INTEGER,
+    page_rows INTEGER, perp_rows INTEGER, page_span_ms INTEGER, api_weight REAL);
 CREATE TABLE IF NOT EXISTS priority_audit (run_id TEXT, address TEXT, old_priority REAL, old_reasons TEXT,
     new_priority REAL, new_reasons TEXT, time_ms INTEGER, PRIMARY KEY (run_id, address));
 """
@@ -450,6 +454,23 @@ class Store:
         r = self.db.execute("SELECT computed_ms, data FROM copy_fit_cache WHERE wallet=? AND equity_value=? AND window_days=?",
                             (wallet, float(equity_value), int(window_days))).fetchone()
         return (r[0], json.loads(r[1])) if r else None
+
+    # ---- window probes ------------------------------------------------------------------------------------
+    def put_probe(self, address: str, probe: dict, t: int):
+        self.db.execute("INSERT OR REPLACE INTO fill_probes VALUES (?,?,?,?,?,?,?)",
+                        (address, t, probe.get("first_available_ms"), probe.get("page_rows"), probe.get("perp_rows"),
+                         probe.get("page_span_ms"), probe.get("api_weight")))
+        self.db.commit()
+
+    def probe(self, address: str) -> Optional[dict]:
+        r = self.db.execute("SELECT probed_ms, first_available_ms, page_rows, perp_rows, page_span_ms, api_weight FROM fill_probes WHERE address=?",
+                            (address,)).fetchone()
+        return None if not r else {"probed_ms": r[0], "first_available_ms": r[1], "page_rows": r[2], "perp_rows": r[3],
+                                   "page_span_ms": r[4], "api_weight": r[5]}
+
+    def probes(self) -> dict:
+        return {r[0]: {"probed_ms": r[1], "first_available_ms": r[2], "page_rows": r[3], "perp_rows": r[4], "page_span_ms": r[5]}
+                for r in self.db.execute("SELECT address, probed_ms, first_available_ms, page_rows, perp_rows, page_span_ms FROM fill_probes")}
 
     # ---- fill coverage intervals -----------------------------------------------------------------------
     def fill_intervals(self, wallet: str) -> list:

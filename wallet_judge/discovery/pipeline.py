@@ -105,7 +105,15 @@ SCREEN_EQUITY_LO, SCREEN_EQUITY_HI = 5_000.0, 2_000_000.0
 SCREEN_MIN_MONTHS = 6
 SCREEN_MAX_TURNOVER = 50.0                 # lifetime volume / active proxy months / equity, per month (proxy!)
 SCREEN_MIN_EQUITY_ASSESSABLE = 1_000.0
-TIER_BAND = {"pass": 400.0, "young": 300.0, "small": 200.0, "large": 200.0, "high_turnover": 0.0, "unknown": 0.0}
+TIER_BAND = {"pass": 400.0, "young": 300.0, "small": 200.0, "large": 200.0, "high_turnover": 0.0, "unknown": 0.0,
+             "short_window": 0.0}
+# Window probe (2026-12-09). Replay on the first 14 discovery-checked wallets: "oldest available perp fill is less
+# than 60 days old" identified every window-capped high-frequency wallet (9/9) with no false positives (5/5
+# long-history wallets kept). A probed wallet whose window is short is DEMOTED to band 0 (ordering only - it stays
+# queued, is never excluded, and the Tier-2 guard and evidence rules are unchanged). Unprobed wallets keep their tier.
+SHORT_WINDOW_DAYS = 60
+PROBE_PER_RUN = int(os.environ.get("WJ_PROBE_PER_RUN", "60"))      # ~120 weight each; the whole screened backlog in ~4 runs
+PROBE_MIN_BAND = 200.0                                               # only wallets the screen already ranks (pass/young/small/large)
 OPERATOR_PRIORITY_V2 = 1000.0              # "Evaluate next" must exceed the maximum possible wallet priority
 OPERATOR_PRIORITY_V1 = 99.0                # the pre-change value, kept for the longevity order
 QUEUE_ORDER_VERSION = "order-v2-copyability"
@@ -145,7 +153,26 @@ def _num(x) -> Optional[float]:
     return x
 
 
-def copyability_screen(tier1: Optional[dict]) -> dict:
+def window_probe(provider, limiter, address: str, now_ms: int) -> Optional[dict]:
+    """One userFillsByTime page from t=0: the exchange's OLDEST available fills. Returns the first available perp
+    fill's age and the page's span, or None when the request failed (nothing stored; retried next run)."""
+    w0 = float(getattr(limiter, "total", 0.0) or 0.0)
+    page = provider.post({"type": "userFillsByTime", "user": address, "startTime": 0}) or []
+    perp = [int(r["time"]) for r in page if r.get("time") and not (str(r.get("coin", "")).startswith(("@", "#")) or "/" in str(r.get("coin", "")))]
+    return {"first_available_ms": min(perp) if perp else None, "page_rows": len(page), "perp_rows": len(perp),
+            "page_span_ms": (max(perp) - min(perp)) if perp else None,
+            "api_weight": float(getattr(limiter, "total", 0.0) or 0.0) - w0, "probed_ms": now_ms}
+
+
+def probe_says_short(probe: Optional[dict], now_ms: int) -> Optional[bool]:
+    """True = the oldest available perp fill is younger than SHORT_WINDOW_DAYS (window-capped or brand new);
+    False = older; None = no usable probe (not probed, request failed, or no perp fills on the page)."""
+    if not probe or not probe.get("first_available_ms"):
+        return None
+    return (now_ms - int(probe["first_available_ms"])) < SHORT_WINDOW_DAYS * DAY_MS
+
+
+def copyability_screen(tier1: Optional[dict], probe: Optional[dict] = None, now_ms: Optional[int] = None) -> dict:
     """Zero-API read of the Tier-1 proxies -> {"tier", "reason", signals}.
        pass           equity $5k-$2M, >= 6 proxy months, turnover proxy <= 50x/month
        young          turnover + equity ok, 1-5 proxy months
@@ -154,6 +181,19 @@ def copyability_screen(tier1: Optional[dict]) -> dict:
        high_turnover  turnover proxy > 50x/month (a frequency PROXY, not a measurement of trading style)
        unknown        not assessable: no Tier 1, may include vault P&L, equity missing/invalid/< $1k, volume
                       missing/invalid/zero, months missing or 0 -> no band, no penalty."""
+    base = _screen_from_tier1(tier1)
+    short = probe_says_short(probe, now_ms or int(time.time() * 1000))
+    if short and base["tier"] in ("pass", "young", "small", "large"):
+        age = (now_ms or int(time.time() * 1000)) - int(probe["first_available_ms"])
+        return {**base, "tier": "short_window", "screen_tier": base["tier"],
+                "reason": f"demoted from {base['tier']}: probe shows the exchange's oldest available fill is only "
+                          f"{age / DAY_MS:.1f} days old ({probe.get('perp_rows')} perp fills on the first page) - short window / high frequency"}
+    if probe and short is False:
+        base = {**base, "probe_days": round(((now_ms or int(time.time() * 1000)) - int(probe["first_available_ms"])) / DAY_MS, 1)}
+    return base
+
+
+def _screen_from_tier1(tier1: Optional[dict]) -> dict:
     if not tier1:
         return {"tier": "unknown", "reason": "not assessable: no Tier-1 proxy"}
     if tier1.get("may_include_vault_pnl"):
@@ -187,7 +227,7 @@ def copyability_screen(tier1: Optional[dict]) -> dict:
 
 def compute_priority(summary: dict, tier1: Optional[dict], profile: str, seeds: set,
                      roles: frozenset = frozenset(), tier1_fetched_ms: Optional[int] = None,
-                     force_band: bool = False) -> tuple[float, list[str]]:
+                     force_band: bool = False, probe: Optional[dict] = None, now_ms: Optional[int] = None) -> tuple[float, list[str]]:
     """Queue ORDER with reasons. Explicitly not quality: longevity and evidence first, because those are
     the wallets whose consistency can actually be judged; recency and seed proximity break ties.
     The "public track record" bonus goes to the VAULT entity (the account that trades), never to a
@@ -225,7 +265,7 @@ def compute_priority(summary: dict, tier1: Optional[dict], profile: str, seeds: 
     # reserved budget. The band is added, never subtracted: no wallet sorts lower than it does today.
     banded = force_band or (tier1_fetched_ms is not None and tier1_fetched_ms >= ORDER_V2_SINCE_MS)
     if ROLE_VAULT not in roles and queue_order() == "copyability" and banded:
-        sc = copyability_screen(tier1)
+        sc = copyability_screen(tier1, probe, now_ms)
         band = TIER_BAND[sc["tier"]]
         score += band
         why.append(f"copyability screen: {sc['tier']} (band +{band:g}) - {sc['reason']}")
@@ -237,6 +277,7 @@ def refresh_tier0(store: Store, settings: Settings, seeds: set, now_ms: int, add
     """Re-derive profile + priority for candidates from their kept sightings. Touches no decision."""
     n = 0
     optin = store.optin_addresses()          # legacy wallets Harry opted into the banded order (durable across refreshes)
+    probes = store.probes()
     # `addresses=None` means every candidate (explicit maintenance); an EMPTY list means nobody. Before 2026-12-08
     # an empty Tier-1 batch (e.g. --tier1-cap 0) fell through to "everyone" and silently rewrote every priority.
     cands = store.candidates() if addresses is None else [store.candidate(a) for a in addresses]
@@ -249,7 +290,8 @@ def refresh_tier0(store: Store, settings: Settings, seeds: set, now_ms: int, add
         t1 = store.tier1(c.address)
         profile = profile_label(s)
         prio, why = compute_priority(s, t1["metrics"] if t1 else None, profile, seeds, c.role_set,
-                                     tier1_fetched_ms=t1["fetched_ms"] if t1 else None, force_band=c.address in optin)
+                                     tier1_fetched_ms=t1["fetched_ms"] if t1 else None, force_band=c.address in optin,
+                                     probe=probes.get(c.address), now_ms=now_ms)
         changes = {"profile": profile, "priority": prio, "priority_reasons": "; ".join(why)}
         if c.status == "new":
             changes["status"] = "tier1_pending"
@@ -497,6 +539,27 @@ def run_pipeline(store: Store, settings: Settings, provider: Optional[Hyperliqui
     # ---- queue for tier 2: tier1_done by priority, plus explicit operator queueing
     for c in store.candidates(status="tier1_done"):
         _set(store, c, now_ms, status="queued")
+
+    # ---- window probe pass (2026-12-09): one page from t=0 for screened wallets about to compete for a slot.
+    # Ordering input only; a failed request stores nothing and is retried next run. Bounded per run and metered.
+    out["probed"] = 0
+    probe_w0 = limiter.total
+    probed_set = store.probes()
+    todo = [c for c in store.candidates(status="queued", order="priority DESC, first_seen_ms ASC")
+            if ROLE_VAULT not in c.role_set and c.priority >= PROBE_MIN_BAND and c.address not in probed_set][:PROBE_PER_RUN]
+    probed_addrs = []
+    for c in todo:
+        try:
+            pr = window_probe(provider, limiter, c.address, now_ms)
+        except Exception as e:  # noqa: BLE001
+            log(f"probe {c.address[:10]} failed: {type(e).__name__}: {e}"); continue
+        store.put_probe(c.address, pr, now_ms); probed_addrs.append(c.address); out["probed"] += 1
+    if probed_addrs:
+        refresh_tier0(store, settings, seeds, now_ms, addresses=probed_addrs)       # apply demotions before selecting
+        demoted = sum(1 for a in probed_addrs if "short_window" in (store.candidate(a).priority_reasons or ""))
+        log(f"probe pass: {len(probed_addrs)} probed, {demoted} demoted (short window), {limiter.total - probe_w0:.0f} weight")
+        store.put_run(run_id + "-probe", "probe", started, now_ms, len(probed_addrs), len(todo) - len(probed_addrs),
+                      limiter.total - probe_w0, 0, False, {"demoted": demoted, "per_run": PROBE_PER_RUN})
 
     # Reserved budgets, enforced across the day's runs through the per-group run_log kinds. Queue order inside
     # each group is the existing priority order; a group at its cap is skipped (not a break) so the other group
