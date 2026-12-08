@@ -293,11 +293,34 @@ def _due(c: Candidate, now_ms: int) -> bool:
     return c.next_due_ms == 0 or c.next_due_ms <= now_ms
 
 
+TIER2_GROUPS = ("wallets", "vaults")
+
+
+def tier2_group(c: Candidate) -> str:
+    """Which reserved Tier-2 budget a candidate draws from: vault entities vs everything else (personal
+    wallets, vault leaders' own wallets, role-less addresses)."""
+    return "vaults" if ROLE_VAULT in c.role_set else "wallets"
+
+
+def tier2_caps(settings: Settings, tier2_cap: Optional[int] = None, wallets: Optional[int] = None,
+               vaults: Optional[int] = None) -> dict:
+    """Per-group caps. Explicit per-group values win; a legacy single --tier2-cap N is split 3:1
+    (N=20 -> 15/5, N=4 -> 3/1, N=1 -> 1/0); otherwise the settings apply."""
+    if wallets is not None or vaults is not None:
+        return {"wallets": settings.tier2_daily_cap_wallets if wallets is None else wallets,
+                "vaults": settings.tier2_daily_cap_vaults if vaults is None else vaults}
+    if tier2_cap is not None:
+        return {"wallets": tier2_cap - tier2_cap // 4, "vaults": tier2_cap // 4}
+    return {"wallets": settings.tier2_daily_cap_wallets, "vaults": settings.tier2_daily_cap_vaults}
+
+
 def run_pipeline(store: Store, settings: Settings, provider: Optional[HyperliquidProvider] = None,
                  tier1_cap: Optional[int] = None, tier2_cap: Optional[int] = None, now_ms: Optional[int] = None,
-                 log: Callable[[str], None] = lambda m: None) -> dict:
+                 log: Callable[[str], None] = lambda m: None, tier2_cap_wallets: Optional[int] = None,
+                 tier2_cap_vaults: Optional[int] = None) -> dict:
     """One bounded run. Caps are per UTC day across all runs (run_log is the ledger), configurable, and a
-    cap being reached is logged with the backlog - never silent."""
+    cap being reached is logged with the backlog - never silent. Tier-2 slots are reserved per group
+    (wallets / vaults) with no roll-over (Harry, 2026-12-08)."""
     now_ms = now_ms or int(time.time() * 1000)
     day0 = now_ms - now_ms % DAY_MS
     limiter = MeteredLimiter()
@@ -305,7 +328,7 @@ def run_pipeline(store: Store, settings: Settings, provider: Optional[Hyperliqui
     if getattr(provider, "limiter", None) is not limiter:
         limiter = provider.limiter if isinstance(provider.limiter, MeteredLimiter) else limiter
     t1_cap = settings.tier1_daily_cap if tier1_cap is None else tier1_cap
-    t2_cap = settings.tier2_daily_cap if tier2_cap is None else tier2_cap
+    caps = tier2_caps(settings, tier2_cap, tier2_cap_wallets, tier2_cap_vaults)
     seeds = set(store.wallets())
     run_id = f"run-{uuid.uuid4().hex[:10]}"
     # The cap ledger is keyed by the run's OWN clock (now_ms), so "today" means the same thing to the caps
@@ -344,27 +367,41 @@ def run_pipeline(store: Store, settings: Settings, provider: Optional[Hyperliqui
     for c in store.candidates(status="tier1_done"):
         _set(store, c, now_ms, status="queued")
 
-    done_today, _ = store.day_counts("tier2", day0)
-    room = max(0, t2_cap - done_today)
+    # Reserved budgets, enforced across the day's runs through the per-group run_log kinds. Queue order inside
+    # each group is the existing priority order; a group at its cap is skipped (not a break) so the other group
+    # keeps being served. Strict: a group's unused slots are never offered to the other group.
+    room = {g: max(0, caps[g] - store.day_counts(f"tier2_{g}", day0)[0]) for g in TIER2_GROUPS}
+    done = {g: 0 for g in TIER2_GROUPS}
     q = [c for c in store.candidates(status="queued", order="priority DESC, first_seen_ms ASC") if _due(c, now_ms)]
     for c in q:
-        if room <= 0:
-            out["cap_hit"].append("tier2"); break
-        log(f"tier2 {c.address[:10]} (priority {c.priority}: {c.priority_reasons})")
+        g = tier2_group(c)
+        if room[g] <= 0:
+            if f"tier2_{g}" not in out["cap_hit"]:
+                out["cap_hit"].append(f"tier2_{g}")
+            continue
+        log(f"tier2 {c.address[:10]} [{g}] (priority {c.priority}: {c.priority_reasons})")
         c2 = tier2_one(store, provider, c, now_ms, limiter)
         if c2.status == "no_perp_fills":
             out["tier2_skipped_no_perp"] = out.get("tier2_skipped_no_perp", 0) + 1   # slot NOT consumed
             continue
-        out["tier2"] += 1; room -= 1
+        out["tier2"] += 1; room[g] -= 1; done[g] += 1
         if c2.status == "failed":
             out["failures"] += 1
-    out["backlog"]["queued"] = len(store.candidates(status="queued"))
+    out["tier2_by_group"] = done
+    out["tier2_caps"] = caps
+    queued = store.candidates(status="queued")
+    out["backlog"]["queued"] = len(queued)
+    out["backlog_by_group"] = {g: sum(1 for c in queued if tier2_group(c) == g) for g in TIER2_GROUPS}
     out["api_weight"] = round(limiter.total, 1)
     out["runtime_s"] = round(time.time() - wall0, 1)
     ended = started + int(out["runtime_s"] * 1000)
     # one ledger row per tier so the daily caps can be enforced across runs
     store.put_run(run_id + "-t1", "tier1", started, ended, out["tier1"], 0, 0.0, out["backlog"]["tier1_pending"], "tier1" in out["cap_hit"], {})
-    store.put_run(run_id + "-t2", "tier2", started, ended, out["tier2"], 0, 0.0, out["backlog"]["queued"], "tier2" in out["cap_hit"], {})
+    store.put_run(run_id + "-t2", "tier2", started, ended, out["tier2"], 0, 0.0, out["backlog"]["queued"],
+                  any(h.startswith("tier2") for h in out["cap_hit"]), {})
+    for g in TIER2_GROUPS:        # the per-group ledger the reserved caps are enforced from
+        store.put_run(run_id + f"-t2-{g}", f"tier2_{g}", started, ended, done[g], 0, 0.0, out["backlog_by_group"][g],
+                      f"tier2_{g}" in out["cap_hit"], {"cap": caps[g]})
     store.put_run(run_id, "pipeline", started, ended, out["tier1"] + out["tier2"], out["failures"], out["api_weight"],
                   sum(out["backlog"].values()), bool(out["cap_hit"]), out)
     if out["cap_hit"]:

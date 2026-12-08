@@ -24,6 +24,11 @@ class Settings:
     # Discovery caps (per UTC day, across runs). Configurable; a cap being hit is always logged.
     tier1_daily_cap: int = 5000
     tier2_daily_cap: int = 20
+    # Tier-2 slots are RESERVED per group (Harry, 2026-12-08): 15 for individual wallets (anything without the
+    # vault role), 5 for vault entities. Strict - unused slots never move between groups, so the guarantee that
+    # individual wallets get checked holds even while vault entities outrank them in the queue.
+    tier2_daily_cap_wallets: int = 15
+    tier2_daily_cap_vaults: int = 5
 
 
 def settings() -> Settings:
@@ -36,4 +41,6 @@ def settings() -> Settings:
         apex_timeout_s=float(os.environ.get("WJ_APEX_TIMEOUT_S", "10")),
         tier1_daily_cap=int(os.environ.get("WJ_TIER1_DAILY_CAP", "5000")),
         tier2_daily_cap=int(os.environ.get("WJ_TIER2_DAILY_CAP", "20")),
+        tier2_daily_cap_wallets=int(os.environ.get("WJ_TIER2_DAILY_CAP_WALLETS", "15")),
+        tier2_daily_cap_vaults=int(os.environ.get("WJ_TIER2_DAILY_CAP_VAULTS", "5")),
     )

@@ -1,7 +1,10 @@
 # Proposal: reserve daily Tier-2 slots — 15 individual wallets / 5 vaults
 
-Status: **proposal only, not implemented** (Harry, 2026-12-07: "do not implement until I approve that specific
-pipeline change"). This changes pipeline behaviour, so it is kept out of the Wallet Manager commit.
+Status: **APPROVED and implemented 2026-12-08** (Harry: strict 15/5, no roll-over, keep it measurable and review after a
+few cycles). Implementation: `config.py` (`WJ_TIER2_DAILY_CAP_WALLETS=15`, `WJ_TIER2_DAILY_CAP_VAULTS=5`),
+`pipeline.tier2_group / tier2_caps / run_pipeline`, per-group `run_log` kinds `tier2_wallets` / `tier2_vaults`,
+CLI `--tier2-cap-wallets/--tier2-cap-vaults` (legacy `--tier2-cap N` splits 3:1). Tests: `tests/test_tier2_reservation.py`.
+The text below is the proposal as reviewed.
 
 ## The problem it fixes
 

@@ -297,7 +297,7 @@ def order_promising(rows: list[dict]) -> list[dict]:
 
 
 # ---- bottlenecks ----------------------------------------------------------------------------------
-def bottlenecks(store: Store, rows: list[dict], tier2_cap: int, now_ms: int) -> list[dict]:
+def bottlenecks(store: Store, rows: list[dict], tier2_cap: int, now_ms: int, cap_wallets: Optional[int] = None) -> list[dict]:
     """Each blocker: wallets affected, what is missing, how it improves, next action. Counts are live; the
     'improves_by' and 'action' texts are fixed per blocker."""
     by_status = {r[0]: r[1] for r in store.db.execute("SELECT status, COUNT(*) FROM candidates GROUP BY status")}
@@ -325,21 +325,22 @@ def bottlenecks(store: Store, rows: list[dict], tier2_cap: int, now_ms: int) -> 
     too_small = sum(1 for f in fits if f["status"] == "ok" and f["entries"] and f["copyable_pct"] == 0
                     and set(f["not_copyable_by_reason"]) <= {"below $10 minimum"})
     legacy = sum(1 for r in rows if r["legacy_unscoped"])
-    days = (queued_ind / tier2_cap) if tier2_cap else None
+    per_day = cap_wallets if cap_wallets is not None else tier2_cap          # individual-wallet slots per day
+    days = (queued_ind / per_day) if per_day else None
     out = [
         {"key": "not_checked", "blocker": "Not fully checked yet", "affected": queued,
          "detail": f"{queued_ind} individual wallets and {queued - queued_ind} vault-related addresses are waiting; "
                    f"{by_status.get('no_perp_fills', 0)} cannot be checked (no trades of their own).",
          "missing": "Trade-based (Tier 2) evidence", "improves_by": "collection",
-         "action": (f"At the current cap of {tier2_cap} full checks a day the individual-wallet queue takes about "
-                    f"{days:.0f} days. Raising the cap or reserving slots for individual wallets is a decision for you.") if days is not None else ""},
+         "action": (f"At {per_day} individual-wallet full checks a day the queue takes about {days:.0f} days. "
+                    f"Raising the cap is a decision for you.") if days is not None else ""},
         {"key": "no_individual_tier2", "blocker": "No individual wallet has reached a full check through discovery",
          # affected = the individual wallets waiting behind the vaults, not the (zero) checked ones
          "affected": queued_ind if evaluated_ind == 0 else 0,
          "detail": f"{evaluated_ind} individual wallets fully checked via discovery; the "
                    f"{len(wallets_ind)} individual wallets with reports were added by hand.",
-         "missing": "Any trade-based evidence on a person's wallet", "improves_by": "decision",
-         "action": "Approve the proposed 15/5 split of daily full-check slots (separate proposal; changes pipeline behaviour)."},
+         "missing": "Any trade-based evidence on a person's wallet", "improves_by": "collection",
+         "action": "Approved 2026-12-08: 15 of the daily slots are reserved for individual wallets from the next pipeline cycle (not yet run)."},
         {"key": "no_equity_point", "blocker": "No equity reading within 6 hours of the month start", "affected": no_eq_w,
          "detail": f"{no_eq_m} months across {no_eq_w} wallets cannot be measured.",
          "missing": "An observed account value at each month start (the Impact % denominator)", "improves_by": "collection",
@@ -347,7 +348,8 @@ def bottlenecks(store: Store, rows: list[dict], tier2_cap: int, now_ms: int) -> 
         {"key": "unclassified_ledger", "blocker": "Vault deposits/withdrawals have no approved rule", "affected": uncl_w,
          "detail": f"{uncl_m} months across {uncl_w} wallets (almost all vaults) are blocked by vaultDeposit / vaultWithdraw / vaultLeaderCommission events.",
          "missing": "A decision on how these movements affect account equity", "improves_by": "decision",
-         "action": "Review the vault-flow analysis (separate document). Vaults stay blocked from recommendations until then."},
+         "action": "Raw ledger payloads are captured from the next scheduled ingest (approved 2026-12-08, evidence only). "
+                   "A classification rule still needs your decision; vaults stay blocked until then."},
         {"key": "unclassifiable_ledger", "blocker": "Self-transfers whose direction is unknown", "affected": self_w,
          "detail": f"{self_m} months across {self_w} wallets.", "missing": "The self-send rule (prepared in commit ee7437a, held)",
          "improves_by": "fix", "action": "Decide whether to push/adopt the held self-send rule."},
@@ -461,7 +463,8 @@ def equity_state(store: Store) -> dict:
             "history": [{"time_ms": p.time_ms, "value": p.account_value, "note": p.series} for p in pts[-10:]]}
 
 
-def manager_view(store: Store, now_ms: Optional[int] = None, tier2_cap: int = 20) -> dict:
+def manager_view(store: Store, now_ms: Optional[int] = None, tier2_cap: int = 20, cap_wallets: Optional[int] = None,
+                 cap_vaults: Optional[int] = None) -> dict:
     now_ms = now_ms or int(time.time() * 1000)
     eq = store.my_equity()
     equity = eq[-1] if eq else None
@@ -512,7 +515,8 @@ def manager_view(store: Store, now_ms: Optional[int] = None, tier2_cap: int = 20
                                           "no equity entered" if not equity else "asset list arrives with the next scheduled ingest"),
                    "vaults_would_qualify": len(vault_sections["would_qualify"]),
                    "evidence_updated_ms": last_report, "tier2_cap": tier2_cap,
+                   "tier2_cap_wallets": cap_wallets, "tier2_cap_vaults": cap_vaults,
                    "asset_universe_ms": assets_ms, "fit_ready": bool(assets)},
         "sections": sections, "vaults": vault_sections, "vault_note": VAULT_DISCLAIMER, "fit_caveat": FIT_CAVEAT,
-        "bottlenecks": bottlenecks(store, rows, tier2_cap, now_ms),
+        "bottlenecks": bottlenecks(store, rows, tier2_cap, now_ms, cap_wallets),
     }

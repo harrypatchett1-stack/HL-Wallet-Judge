@@ -116,8 +116,9 @@ information - a sighting is not a trade, and sighting frequency is never a quali
 spends a bounded API budget: **Tier 1** (one `portfolio` call + an all-dex equity read, ~22-42 weight) gives
 longevity evidence from the exchange's weekly P&L series - **labelled a proxy, never mixed with fill-derived
 numbers**; **Tier 2** is the existing full ingest and the approved scoring (~1,800 weight, ~1 min). Daily caps
-(`WJ_TIER1_DAILY_CAP=5000`, `WJ_TIER2_DAILY_CAP=20`) are enforced across runs and a cap being hit is logged
-with the backlog. Consistency metrics (active months, positive-month share, best-month share of gains, drawdown,
+(`WJ_TIER1_DAILY_CAP=5000`; Tier 2 **reserved per group**: `WJ_TIER2_DAILY_CAP_WALLETS=15` for individual wallets and
+`WJ_TIER2_DAILY_CAP_VAULTS=5` for vault entities, strict - unused slots never move between groups) are enforced across
+runs through `run_log` (`tier2_wallets` / `tier2_vaults` rows) and a cap being hit is logged with the backlog. Consistency metrics (active months, positive-month share, best-month share of gains, drawdown,
 round trips) are **evidence and queue-priority inputs, not gates**; market-maker-like wallets are labelled and
 deprioritised, never removed; the only automatic screens are for non-traders (`is_vault`, `empty_account`)
 and are reversible. Your decisions (`shortlisted | watching | rejected`) live in a separate field the
@@ -126,7 +127,7 @@ pipeline never touches.
 ```sh
 python3 -m wallet_judge.cli discover-stream --seconds 120     # bounded; omit --seconds to run until killed
 python3 -m wallet_judge.cli discover-import-vaults --limit 50
-python3 -m wallet_judge.cli discover-run --tier1-cap 25 --tier2-cap 1
+python3 -m wallet_judge.cli discover-run --tier1-cap 25 --tier2-cap-wallets 3 --tier2-cap-vaults 0   # (--tier2-cap N splits 3:1)
 python3 -m wallet_judge.cli discover-add 0xWALLET --note "why"
 ```
 
@@ -147,7 +148,8 @@ call is made from the web app. Under 30 trades in the window is flagged as a sma
 It does not account for simultaneous exposure or leverage - the page says so. Results are cached per
 (wallet, equity, window) in `copy_fit_cache` and recomputed when fills or the asset list change.
 
-Proposals awaiting approval live in `docs/proposals/` (Tier-2 slot reservation; vault ledger flows).
+`docs/proposals/` records the Tier-2 slot reservation (implemented) and the vault ledger-flow analysis (raw payload
+capture implemented; no classification rule). Each ledger event's raw `delta` is now kept in `ledger.raw`.
 
 ## Tests
 

@@ -66,6 +66,7 @@ class LedgerEvent:
     kind: str
     usdc: Optional[float]
     perp_flow: Optional[float] = None   # signed USDC into (+) / out of (-) the perp account; None = unclassifiable
+    raw: Optional[str] = None           # the event's `delta` payload as JSON, kept verbatim (evidence only, 2026-12-08)
 
 
 # `portfolio` series are all-dex by construction: that endpoint reports the sum over every perp dex

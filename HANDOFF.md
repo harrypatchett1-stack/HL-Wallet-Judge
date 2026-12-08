@@ -119,8 +119,10 @@ will start blocking as equity coverage grows.
 - Live-data note: `0x010461c1` was accidentally re-queued from the browser on 2026-12-07 19:27 and reverted with an
   audited event on 2026-12-08 06:35 (Harry's approval); a duplicate $3,000 `my_equity` row (05:56 UTC, web form)
   is kept; same-amount saves are now no-ops.
-- NOT done, awaiting Harry: Tier-2 15/5 slot reservation (`docs/proposals/2026-12-08-tier2-slot-allocation.md`),
-  vault-flow rule (`docs/proposals/2026-12-08-vault-flows.md`, recommends capturing raw ledger payloads first).
+- DONE 2026-12-08 (Harry approved): strict Tier-2 reservation 15 wallets / 5 vaults, no roll-over, per-group run_log
+  kinds; raw ledger `delta` kept in `ledger.raw` (evidence only - vault flows remain unclassified, decision pending).
+- The self-send rule (ee7437a) is already in this branch's history and live in the working tree; the only hold is on
+  PUSHING. The 4 remaining "unclassifiable ledger event" months are vault events, not sends.
 
 ## Open items, in order
 1. Self-send classification rule — needs Harry's decision, with the accountClassTransfer overlap

@@ -221,10 +221,19 @@ class HyperliquidProvider(DataProvider):
                                   FUNDING_PAGE_MAX, key=lambda r: (r["time"], r.get("hash")))
         ev = []
         for r in rows:
-            d = r.get("delta", {})
+            delta = r.get("delta")
+            # Raw payload kept verbatim (evidence preservation, 2026-12-08) from the same response - no extra
+            # request. Parsing below tolerates a missing or non-object delta: such an event is stored with
+            # type "unknown", no amount and no classification, never dropped.
+            raw = json.dumps(delta, sort_keys=True, separators=(",", ":"), default=str) if delta is not None else None
+            d = delta if isinstance(delta, dict) else {}
             usdc = d.get("usdc", d.get("usdcValue"))
-            ev.append(LedgerEvent(wallet, int(r["time"]), d.get("type", "unknown"),
-                                  _f(usdc) if usdc is not None else None, classify_perp_flow(wallet, d)))
+            try:
+                amt = _f(usdc) if usdc is not None else None
+                flow = classify_perp_flow(wallet, d) if d else None
+            except (TypeError, ValueError, AttributeError):
+                amt, flow = None, None                      # malformed amount: keep the event and its raw payload, classify nothing
+            ev.append(LedgerEvent(wallet, int(r["time"]), str(d.get("type", "unknown")), amt, flow, raw))
         return ev, Coverage(wallet, "ledger", ev[0].time_ms if ev else None,
                             ev[-1].time_ms if ev else None, len(ev), truncated=False)
 

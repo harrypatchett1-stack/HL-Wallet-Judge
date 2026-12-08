@@ -165,7 +165,8 @@ def create_app(settings: Optional[Settings] = None, client_factory=None) -> Fast
     @app.get("/api/manager")
     def manager():
         with store() as s:
-            return manager_mod.manager_view(s, tier2_cap=cfg.tier2_daily_cap)
+            return manager_mod.manager_view(s, tier2_cap=cfg.tier2_daily_cap_wallets + cfg.tier2_daily_cap_vaults,
+                                            cap_wallets=cfg.tier2_daily_cap_wallets, cap_vaults=cfg.tier2_daily_cap_vaults)
 
     @app.get("/api/equity")
     def equity():

@@ -163,7 +163,7 @@ class Caps(Base):
         finally:
             pl.tier2_one = orig
         self.assertEqual(calls, [A[1]])                            # the seed counterparty went first
-        self.assertIn("tier2", out["cap_hit"]); self.assertEqual(out["backlog"]["queued"], 2)
+        self.assertIn("tier2_wallets", out["cap_hit"]); self.assertEqual(out["backlog"]["queued"], 2)   # legacy cap 1 -> 1 wallet / 0 vault slots
 
     def test_crash_recovery_requeues_stale_evaluating(self):
         seen(self.store, A[0]); c = self.store.candidate(A[0])

@@ -1,7 +1,10 @@
 # Analysis: vault ledger events and Impact % (no rule implemented)
 
-Status: **analysis only**. Harry (2026-12-07): do not implement a vault-flow rule and do not make a test deposit.
-Vault recommendations in Wallet Manager stay blocked until a rule is approved.
+Status: **analysis; no classification rule**. Harry (2026-12-07): do not implement a vault-flow rule and do not make a test
+deposit. Vault recommendations in Wallet Manager stay blocked until a rule is approved.
+**Option A (raw payload capture) APPROVED and implemented 2026-12-08** as evidence preservation only: `LedgerEvent.raw`,
+additive `ledger.raw` column, filled by the existing ledger fetch in each scheduled ingest (no extra request, existing
+rows untouched until that wallet's ledger is re-fetched as it already is every run). Tests: `tests/test_ledger_raw.py`.
 
 ## Why it matters
 

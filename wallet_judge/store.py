@@ -85,6 +85,12 @@ class Store:
         if "roles" not in ccols:
             self.db.execute("ALTER TABLE candidates ADD COLUMN roles TEXT DEFAULT ''")
             self.db.commit()
+        lcols = {r[1] for r in self.db.execute("PRAGMA table_info(ledger)")}
+        if "raw" not in lcols:
+            # Evidence preservation (Harry, 2026-12-08): the raw `delta` of every ledger event. Existing rows keep
+            # NULL until the next ingest re-fetches that wallet's ledger (which it already does in full each run).
+            self.db.execute("ALTER TABLE ledger ADD COLUMN raw TEXT")
+            self.db.commit()
 
     def close(self):
         self.db.close()
@@ -109,8 +115,8 @@ class Store:
 
     def replace_ledger(self, wallet: str, ev: list[LedgerEvent]):
         self.db.execute("DELETE FROM ledger WHERE wallet=?", (wallet,))
-        self.db.executemany("INSERT INTO ledger VALUES (?,?,?,?,?)",
-                            [(e.wallet, e.time_ms, e.kind, e.usdc, e.perp_flow) for e in ev])
+        self.db.executemany("INSERT INTO ledger (wallet, time_ms, kind, usdc, perp_flow, raw) VALUES (?,?,?,?,?,?)",
+                            [(e.wallet, e.time_ms, e.kind, e.usdc, e.perp_flow, e.raw) for e in ev])
         self.db.commit()
 
     def put_equity(self, pts: list[EquityPoint]):
@@ -140,8 +146,8 @@ class Store:
                 self.db.execute("SELECT time_ms, coin, usdc FROM funding WHERE wallet=? ORDER BY time_ms", (wallet,))]
 
     def ledger(self, wallet: str) -> list[LedgerEvent]:
-        return [LedgerEvent(wallet, t, k, u, pf) for t, k, u, pf in
-                self.db.execute("SELECT time_ms, kind, usdc, perp_flow FROM ledger WHERE wallet=? ORDER BY time_ms", (wallet,))]
+        return [LedgerEvent(wallet, t, k, u, pf, raw) for t, k, u, pf, raw in
+                self.db.execute("SELECT time_ms, kind, usdc, perp_flow, raw FROM ledger WHERE wallet=? ORDER BY time_ms", (wallet,))]
 
     def equity(self, wallet: str) -> list[EquityPoint]:
         """Basis is returned exactly as stored - NULL stays None, never defaulted to all-dex."""

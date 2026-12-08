@@ -165,7 +165,8 @@ class Tier2Guard(unittest.TestCase):
         pl.ingest_wallet = lambda *a, **k: None
         pl.compute_reports = lambda *a, **k: [{"wallet": a[3][0], "months": [], "repeatability": {}, "early_edge": {}, "velocity": {}, "impact_summary": {}, "coverage": {}, "flags": []}]
         try:
-            return pl.run_pipeline(self.store, S, prov, tier1_cap=0, tier2_cap=cap, now_ms=NOW)
+            # per-group caps (2026-12-08 reservation): give each group `cap` so the guard tests stay about the guard
+            return pl.run_pipeline(self.store, S, prov, tier1_cap=0, tier2_cap_wallets=cap, tier2_cap_vaults=cap, now_ms=NOW)
         finally:
             pl.ingest_wallet, pl.compute_reports = orig
 

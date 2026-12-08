@@ -107,7 +107,9 @@ def main(argv=None):
     ds.add_argument("--coins", default=None, help="comma list to override the top-30 + seed-coins selection")
     sub.add_parser("discover-import-vaults", help="import vault leaders as candidates").add_argument("--limit", type=int, default=None)
     dr = sub.add_parser("discover-run", help="one bounded Tier 0/1/2 pass within the daily caps")
-    dr.add_argument("--tier1-cap", type=int, default=None); dr.add_argument("--tier2-cap", type=int, default=None)
+    dr.add_argument("--tier1-cap", type=int, default=None)
+    dr.add_argument("--tier2-cap", type=int, default=None, help="legacy total; split 3:1 wallets:vaults")
+    dr.add_argument("--tier2-cap-wallets", type=int, default=None); dr.add_argument("--tier2-cap-vaults", type=int, default=None)
     da = sub.add_parser("discover-add", help="add a wallet manually as a candidate")
     da.add_argument("address"); da.add_argument("--note", default="")
     a = p.parse_args(argv)
@@ -150,7 +152,8 @@ def main(argv=None):
         if a.cmd == "discover-import-vaults":
             print(json.dumps(_src.import_vault_leaders(store, limit=a.limit, now_ms=now_ms))); return 0
         if a.cmd == "discover-run":
-            res = _pl.run_pipeline(store, cfg_d, tier1_cap=a.tier1_cap, tier2_cap=a.tier2_cap, now_ms=now_ms, log=progress)
+            res = _pl.run_pipeline(store, cfg_d, tier1_cap=a.tier1_cap, tier2_cap=a.tier2_cap, now_ms=now_ms, log=progress,
+                                   tier2_cap_wallets=a.tier2_cap_wallets, tier2_cap_vaults=a.tier2_cap_vaults)
             print(json.dumps(res, default=str)); return 0
         if a.cmd == "discover-stream":
             seeds = store.wallets()
