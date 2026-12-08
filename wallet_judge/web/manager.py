@@ -20,6 +20,7 @@ from ..models import ROLE_LEADER, ROLE_VAULT, EquityPoint
 from ..scoring.repeatability import RepeatabilityConfig
 from ..store import Store
 from ..trades import build_orders
+from . import provisional as prov
 
 DAY_MS = 86_400_000
 WINDOW_DAYS = 90
@@ -76,6 +77,7 @@ _BLOCKER_TEXT = {
     "unclassifiable_ledger": "a transfer whose direction cannot be established (self-transfer)",
     "flows_over_limit": "deposits/withdrawals above 50% of starting equity (Impact % is undefined by rule)",
 }
+_SHORT_EXTRA = {"current_month": "This month's start equity unusable"}
 
 
 def equity_reason_key(reason: str) -> str:
@@ -107,7 +109,11 @@ def evidence_state(report: dict) -> dict:
         earliest = _month_add(cur["month"], needed - 1 if counts_now else needed)
     flags = [f.split(":")[0] for f in report.get("flags") or []]
     cov = report.get("coverage") or {}
+    cur_block = None
+    if months and months[-1].get("impact_status") == "equity_unavailable":
+        cur_block = equity_reason_key(months[-1].get("equity_reason") or "")
     return {
+        "current_month_block": cur_block,
         "label": rep.get("label"), "label_reason": rep.get("reason"),
         "calculable_months": calc, "approximate_months": rep.get("approximate_months") or 0,
         "positive_months": rep.get("positive_months"), "positive_ratio": rep.get("positive_ratio"),
@@ -239,6 +245,8 @@ def _row(store: Store, wallet: str, computed_ms: int, report: dict, candidate, e
         "vault_note": VAULT_DISCLAIMER if kind in ("vault", "vault_and_leader") else None,
     }
     row["reason"] = _reason(row)
+    row["provisional"] = prov.provisional_evidence(report, t2, store.coverage(wallet, "fills"), row["fit"], now_ms,
+                                                   report.get("flags") or [])
     return row
 
 
@@ -325,6 +333,7 @@ def bottlenecks(store: Store, rows: list[dict], tier2_cap: int, now_ms: int, cap
     too_small = sum(1 for f in fits if f["status"] == "ok" and f["entries"] and f["copyable_pct"] == 0
                     and set(f["not_copyable_by_reason"]) <= {"below $10 minimum"})
     legacy = sum(1 for r in rows if r["legacy_unscoped"])
+    cur = _current_month_coverage(reported)
     per_day = cap_wallets if cap_wallets is not None else tier2_cap          # individual-wallet slots per day
     days = (queued_ind / per_day) if per_day else None
     out = [
@@ -372,12 +381,19 @@ def bottlenecks(store: Store, rows: list[dict], tier2_cap: int, now_ms: int, cap
         {"key": "fit_too_small", "blocker": "Trades too small to copy at your equity", "affected": too_small,
          "detail": "Every recent trade would be under $10 at your equity (typically very large accounts).",
          "missing": "Larger equity", "improves_by": "none", "action": "Shown as 'does not fit' on the wallet."},
+        {"key": "current_month", "blocker": "This month's start equity not usable", "affected": cur["blocked"],
+         "detail": (f"{cur['ok']} of {cur['total']} tracked wallets have a usable reading for {cur['month'] or 'the current month'}; "
+                    f"blocked: " + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in cur["by_reason"].items())) if cur["total"] else "no reports yet",
+         "missing": "An equity reading within 6 h of the month start, with every money movement classified",
+         "improves_by": "collection" if cur["by_reason"].get("no_equity_point") else "decision",
+         "action": "The daily ingest records 2-hourly equity (7-day exchange window) for every tracked wallet; a missed day is "
+                   "recovered by the next run, a missed week is not. Vault-event months need the vault-flow decision."},
         {"key": "legacy", "blocker": "Older records from before the current rules", "affected": legacy,
          "detail": "Marked unusable; not presented as discoveries.", "missing": "A re-check under the current rules",
          "improves_by": "decision", "action": "Re-queue for a full check, or leave excluded."},
     ]
     for b in out:
-        b["short"] = _SHORT[b["key"]]            # tile label; the full name and detail stay in the table
+        b["short"] = {**_SHORT, **_SHORT_EXTRA}[b["key"]]   # tile label; the full name and detail stay in the table
         b["instruction"] = bottleneck_instruction(b, now_ms)
     return out
 
@@ -410,7 +426,27 @@ _POINTERS = {
                       "wallet_judge/web/manager.py (copy_fit, 90-day window)"],
     "legacy": ["table: tier2_metrics (records without a 'scope' key are pre-scope)", "wallet_judge/web/api.py / manager.py legacy detection",
                "candidate 0x2b804617 (Systemic leader) history in candidate_events"],
+    "current_month": ["wallet_judge/scoring/impact.py (V_start within 6h of month start)", "table: equity (perpWeek 2h points, snapshot rows, basis)",
+                      "~/Library/Logs/hl-wallet-judge/ingest.log (did the daily run cover every tracked wallet?)", "report_cache months[-1].equity_reason"],
 }
+
+
+def _current_month_coverage(rows: list[dict]) -> dict:
+    """Monitoring: for each tracked wallet with a report, is the CURRENT month's start equity usable? Read from the
+    stored month status - nothing is recomputed or backfilled."""
+    out = {"total": 0, "ok": 0, "blocked": 0, "by_reason": {}, "month": None}
+    for r in rows:
+        if not r.get("months"):
+            continue
+        m = r["months"][-1]                      # (month, net, impact_status, impact_pct)
+        out["total"] += 1; out["month"] = m[0]
+        if m[2] in ("ok", "approximate", "no_trades"):
+            out["ok"] += 1
+        else:
+            out["blocked"] += 1
+            k = r["evidence"]["current_month_block"] or m[2]
+            out["by_reason"][k] = out["by_reason"].get(k, 0) + 1
+    return out
 
 
 def bottleneck_instruction(b: dict, now_ms: Optional[int] = None) -> str:
@@ -475,6 +511,7 @@ def manager_view(store: Store, now_ms: Optional[int] = None, tier2_cap: int = 20
             for w, (t, rep) in sorted(store.report_cache_all().items())]
     ind = [r for r in rows if not r["is_vault"]]
     vault_rows = [r for r in rows if r["is_vault"]]
+    provisional = prov.provisional_view([r for r in ind if not r["legacy_unscoped"] and r["section"] != REJECTED])
     sections = {
         "recommended": rank_recommended([r for r in ind if r["section"] == RECOMMENDED]),
         "promising": order_promising([r for r in ind if r["section"] == PROMISING]),
@@ -518,5 +555,9 @@ def manager_view(store: Store, now_ms: Optional[int] = None, tier2_cap: int = 20
                    "tier2_cap_wallets": cap_wallets, "tier2_cap_vaults": cap_vaults,
                    "asset_universe_ms": assets_ms, "fit_ready": bool(assets)},
         "sections": sections, "vaults": vault_sections, "vault_note": VAULT_DISCLAIMER, "fit_caveat": FIT_CAVEAT,
+        "provisional": {**provisional, "candidates": [r["address"] for r in provisional["candidates"]],
+                        "poor": [r["address"] for r in provisional["poor"]], "insufficient": [r["address"] for r in provisional["insufficient"]],
+                        "rows": {r["address"]: {k: r[k] for k in ("address", "title", "origin", "candidate", "decision", "provisional", "fit")}
+                                 for r in provisional["candidates"] + provisional["poor"] + provisional["insufficient"]}},
         "bottlenecks": bottlenecks(store, rows, tier2_cap, now_ms, cap_wallets),
     }

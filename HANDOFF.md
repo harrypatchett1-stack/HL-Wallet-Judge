@@ -131,6 +131,16 @@ will start blocking as equity coverage grows.
   old pair kept in `priority_audit`; `priority_optin` keeps the band durable across the daily Tier-0 refresh.
   244 moved up (112 pass / 77 young / 36 small / 19 large), 3,547 unchanged numerically. Revert:
   `discover-reprioritise --revert reprio-fbe9fda52d`. Queue head is now 15 x pass (was 10 high_turnover + 4 pass + 1 large).
+- DONE 2026-12-08 (Harry: time-critical provisional track): `web/provisional.py` - a PROVISIONAL, dollar-based,
+  clearly labelled shortlist of individual wallets with a full check: explicit buckets (insufficient data <3
+  completed months or <60 d history | poor so far: net <= 0 or positive-month share < 40% | candidate), ordered by
+  named components (positive-month share, largest drop as share of gains, copyable share). The 6-measured-month bar
+  and Recommended list are untouched. Live at build time: 4 candidates (all hand-added), 0 poor, 3 insufficient
+  (the HF discovery wallets, 1-4 day histories). Also: "This month's start equity unusable" monitoring tile.
+- Historical equity recovery (2026-12-08): no legitimate extra month-start readings exist. Apex's
+  state/source_equity_history files are `portfolio` series merged across perp AND combined (spot+perp) periods;
+  the 29 timestamps shared with our store disagree on value for 0x73ca19b1, scope cannot be separated per point,
+  and they add no month-start points - NOT imported. Exchange endpoints offer no other historical account value.
 - The self-send rule (ee7437a) is already in this branch's history and live in the working tree; the only hold is on
   PUSHING. The 4 remaining "unclassifiable ledger event" months are vault events, not sends.
 

@@ -315,6 +315,7 @@ async function loadManager() {
   $("#dash-bott").innerHTML = active.map(b => `<div class="tile ${b.improves_by}" title="${esc(b.detail)}"><button type="button" class="copy" data-copy="${esc(b.key)}" title="Copy an instruction for Claude to investigate this blocker" aria-label="Copy investigation instruction for ${esc(b.short || b.blocker)}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done" hidden>Copied</span></button><div class="left"><div class="n">${b.affected.toLocaleString()}</div><div class="ic">${HOW[b.improves_by][0]}</div></div><div class="right"><div class="t">${esc(b.short || b.blocker)}</div><div class="how">${esc(HOW[b.improves_by][1])}</div><div class="m">${esc(b.missing)}</div></div></div>`).join("");
   $("#m-bottlenecks").innerHTML = `<table class="bott"><thead><tr><th>Blocker</th><th>Wallets affected</th><th>What is missing</th><th>How it improves</th><th>Next action</th></tr></thead><tbody>` +
     v.bottlenecks.map(b => `<tr><td><b>${esc(b.blocker)}</b><div class="small muted">${esc(b.detail)}</div></td><td class="num">${b.affected}</td><td>${esc(b.missing)}</td><td class="by"><span class="pill ${b.improves_by === "decision" ? "bad" : b.improves_by === "none" ? "" : b.improves_by === "fix" ? "warn" : "ok"}">${HOW[b.improves_by][0]} ${esc(HOW[b.improves_by][1])}</span></td><td class="small">${esc(b.action)}</td></tr>`).join("") + `</tbody></table>`;
+  renderProvisional(v.provisional, st);
   $("#m-rec-count").textContent = S.recommended.length; $("#m-prom-count").textContent = S.promising.length;
   $("#m-exc-count").textContent = S.excluded.length; $("#m-rej-count").textContent = S.rejected.length; $("#m-vault-count").textContent = nV;
   $("#m-recommended").innerHTML = S.recommended.map(r => mrow(r, true)).join("") || `<div class="muted small">None yet — see the banner above for why.</div>`;
@@ -344,6 +345,25 @@ $("#dash-bott").addEventListener("click", async ev => {
   clearTimeout(btn._t); btn._t = setTimeout(() => { d.hidden = true; btn.classList.remove("copied"); }, 1600);
   toast("Copied: investigation instruction for \"" + (btn.closest(".tile").querySelector(".t").textContent) + "\"");
 });
+function renderProvisional(P, st) {
+  $("#p-count").textContent = P.candidates.length; $("#p-poor-count").textContent = P.poor.length; $("#p-ins-count").textContent = P.insufficient.length;
+  $("#p-label").textContent = P.label + ".";
+  $("#p-note").innerHTML = `<b>${esc(P.label)}.</b> ${P.candidates.length} individual wallet${P.candidates.length === 1 ? "" : "s"} with enough completed months to be compared; ${P.poor.length} poor so far; ${P.insufficient.length} with insufficient data. Pooled vaults are not in this list. What could change it: ${P.what_could_change.map(esc).join("; ")}.`;
+  const row = (a, i) => { const r = P.rows[a], e = r.provisional, f = r.fit;
+    return `<tr><td class="rk">${e.rank ? "#" + e.rank : ""}</td><td><b>${esc(r.title)}</b> <a href="#wallet/${esc(a)}"><code>${esc(short(a))}</code></a><div class="small muted">${esc(r.origin)}</div></td>
+      <td class="num">${e.span_days == null ? "—" : Math.round(e.span_days) + " d"}<div class="small muted">${esc(e.completeness || "")}</div></td>
+      <td class="num">${e.fills_per_day == null ? "—" : Math.round(e.fills_per_day).toLocaleString()}/d<div class="small muted">${e.last_trade_days_ago == null ? "" : `last ${Math.round(e.last_trade_days_ago)} d ago`}</div></td>
+      <td class="num">${e.active_months ? `${e.positive_months} / ${e.active_months}` : "—"}<div class="small muted">${e.positive_band ? esc(e.positive_band) + " positive" : ""}</div></td>
+      <td class="num">${money(e.net_usd)}</td>
+      <td class="num">${e.max_drawdown_usd == null ? "—" : usd(e.max_drawdown_usd)}<div class="small muted">${e.drawdown_ratio == null ? "" : pct(e.drawdown_ratio) + " of gains"}</div></td>
+      <td class="num">${e.measured_months} / 6${e.median_impact_pct != null ? `<div class="small muted">median ${e.median_impact_pct >= 0 ? "+" : ""}${e.median_impact_pct.toFixed(2)}%</div>` : ""}</td>
+      <td>${fitPill(f)}${e.typical_clip_usd != null ? `<div class="small muted">typical $${Math.round(e.typical_clip_usd).toLocaleString()}</div>` : ""}</td>
+      <td class="why">${esc(e.rank_reason || e.why)}${e.risks.map(x => `<span class="risk">⚠ ${esc(x)}</span>`).join("")}</td></tr>`; };
+  const head = `<table class="prov"><thead><tr><th></th><th>Wallet</th><th>History</th><th>Activity</th><th>Positive months</th><th>Net $ (completed)</th><th>Largest drop</th><th>Measured months</th><th>Equity fit</th><th>Why here · risks</th></tr></thead><tbody>`;
+  $("#p-table").innerHTML = P.candidates.length ? head + P.candidates.map(row).join("") + `</tbody></table>` : `<div class="muted small">No individual wallet has 3 completed months and 60 days of history yet.</div>`;
+  $("#p-poor").innerHTML = P.poor.length ? head + P.poor.map(row).join("") + `</tbody></table>` : `<div class="muted small">None.</div>`;
+  $("#p-ins").innerHTML = P.insufficient.length ? head + P.insufficient.map(row).join("") + `</tbody></table>` : `<div class="muted small">None.</div>`;
+}
 $("#dash-cards").addEventListener("click", ev => { const c = ev.target.closest("[data-go]"); if (!c) return; const t = $(c.dataset.go); const d = t && t.closest("details"); if (d) d.open = true; t && t.scrollIntoView({behavior: "smooth", block: "start"}); });
 $("#eq-change").onclick = () => { $("#equity-form").hidden = false; $("#eq-change").hidden = true; $("#equity-form input").focus(); };
 $("#eq-cancel").onclick = () => { $("#equity-form").hidden = true; $("#eq-change").hidden = false; };

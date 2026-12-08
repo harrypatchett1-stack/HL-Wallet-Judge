@@ -124,3 +124,10 @@ details.info[open] { display:block; margin:6px 0 0; max-width:70ch; }
 .crow .inner { display:grid; grid-template-columns:1.3fr 1fr 1fr; gap:12px 18px; margin-top:8px; font-size:12px; }
 @media (max-width:900px) { .card, .mrow, .summary-grid { grid-template-columns:1fr; } .cards4, .funnel, .tiles { grid-template-columns:1fr 1fr; } .crow .line, .crow .inner { grid-template-columns:1fr; } }
 [hidden] { display:none !important; }
+
+/* provisional track */
+h2.sec.prov .dot { background:var(--amber); }
+.provnote { border-color:var(--amber); background:var(--tint-amber); color:var(--text); }
+table.prov th { white-space:nowrap; } table.prov td { font-size:12px; } table.prov td.why { max-width:34ch; }
+table.prov .rk { font-family:var(--mono); font-weight:700; color:var(--amber); }
+.risk { display:block; color:var(--amber); font-size:11px; }
