@@ -47,7 +47,7 @@ def plan_full_refresh(store: Store, now_ms: int, every_days: int = 7, per_day: O
                 import json
                 c = json.loads(r[1])
                 span = ((c.get("latest_ms") or 0) - (c.get("earliest_ms") or 0)) / DAY_MS
-                rate = (c.get("count") or 0) / span if span > 0 else 0.0
+                rate = (c.get("count") or 0) / span if span >= 1.0 else 0.0      # a rate needs at least a day of history
             except (ValueError, TypeError):
                 rate = 0.0
         rows.append((fetched, w, rate))
