@@ -28,10 +28,13 @@ class Assess(unittest.TestCase):
         s.put_run("d1-full", "ingest_full", NOW, NOW + 900_000, 1, 1, 12_000.0, 3, False,
                   {"planned": [A], "deferred": [B], "continuity": [], "runtime_s": 880.0, "peak_rss_mb": 410.5, "failures": {B: "429"}})
         s.put_run("p1", "pipeline", NOW + 1, NOW + 2, 3, 0, 34_000.0, 10, True, {"tier2_by_group": {"wallets": 3, "vaults": 0}, "cap_hit": ["tier2_wallets"], "runtime_s": 2000})
+        s.put_run("p2", "pipeline", NOW + 5, NOW + 6, 1, 0, 100.0, 0, False, {"status": "running", "tier2": 1})
         before = s.db.execute("SELECT COUNT(*) FROM run_log").fetchone()[0]
         r = cdr.assess(path, NOW - 1, log_path="/nonexistent")
-        kinds = {x["kind"]: x for x in r["runs"]}
+        kinds = {x["kind"]: x for x in r["runs"] if not (x["kind"] == "pipeline" and x["status"] == "running")}   # p2 checked below
         self.assertEqual(kinds["equity_light"]["api_weight"], 84.0); self.assertEqual(kinds["ingest_full"]["peak_rss_mb"], 410.5)
+        statuses = {x["kind"] + "@" + x["started"]: x["status"] for x in r["runs"]}
+        self.assertIn("running", statuses.values()); self.assertIn("complete", statuses.values())             # incomplete runs are distinguishable
         self.assertEqual(kinds["ingest_full"]["fail_detail"], {B: "429"}); self.assertEqual(kinds["pipeline"]["tier2_by_group"], {"wallets": 3, "vaults": 0})
         self.assertEqual(r["refreshed"], [A])
         c = r["coverage"]; self.assertEqual((c["complete"], c["incomplete"], c["not_tracked"]), (1, 0, 1))

@@ -511,17 +511,22 @@ def run_pipeline(store: Store, settings: Settings, provider: Optional[Hyperliqui
                 out["cap_hit"].append(f"tier2_{g}")
             continue
         log(f"tier2 {c.address[:10]} [{g}] (priority {c.priority}: {c.priority_reasons})")
+        # Reserve-before-evaluate (2026-12-08): the slot is counted and the ledger rows upserted BEFORE the check
+        # runs, so a run that dies at any point during the evaluation (two did: 2026-12-06 UnboundLocalError,
+        # 2026-12-07 database locked, both needing hand-written reconciliation rows) has already spent the slot in
+        # today's ledger and the next hourly run cannot exceed the caps. The only release is the guard's
+        # no_perp_fills outcome, which by the existing policy consumes nothing.
+        out["tier2"] += 1; room[g] -= 1; done[g] += 1
+        _write_tier2_ledger(store, run_id, started, now_ms, out, done, caps, status="running")
         c2 = tier2_one(store, provider, c, now_ms, limiter)
         if c2.status == "no_perp_fills":
-            out["tier2_skipped_no_perp"] = out.get("tier2_skipped_no_perp", 0) + 1   # slot NOT consumed
+            out["tier2_skipped_no_perp"] = out.get("tier2_skipped_no_perp", 0) + 1   # slot NOT consumed: release it
+            out["tier2"] -= 1; room[g] += 1; done[g] -= 1
+            _write_tier2_ledger(store, run_id, started, now_ms, out, done, caps, status="running")
             continue
-        out["tier2"] += 1; room[g] -= 1; done[g] += 1
         if c2.status == "failed":
             out["failures"] += 1
-        # Ledger-as-you-go (2026-12-08): the cap rows are upserted after EVERY consumed slot, so a run that dies
-        # mid-way (two did: 2026-12-06 UnboundLocalError, 2026-12-07 database locked, both needing hand-written
-        # reconciliation rows) still leaves today's count correct and the next hourly run cannot exceed the caps.
-        _write_tier2_ledger(store, run_id, started, now_ms, out, done, caps, status="running")
+            _write_tier2_ledger(store, run_id, started, now_ms, out, done, caps, status="running")   # failures count stays current
     out["tier2_by_group"] = done
     out["tier2_caps"] = caps
     queued = store.candidates(status="queued")
@@ -535,7 +540,7 @@ def run_pipeline(store: Store, settings: Settings, provider: Optional[Hyperliqui
     _write_tier2_ledger(store, run_id, started, ended, out, done, caps, status="complete",
                         backlog_by_group=out["backlog_by_group"], backlog_total=out["backlog"]["queued"])
     store.put_run(run_id, "pipeline", started, ended, out["tier1"] + out["tier2"], out["failures"], out["api_weight"],
-                  sum(out["backlog"].values()), bool(out["cap_hit"]), out)
+                  sum(out["backlog"].values()), bool(out["cap_hit"]), {**out, "status": "complete"})
     if out["cap_hit"]:
         log(f"cap reached for {out['cap_hit']}; backlog {out['backlog']}")
     return out

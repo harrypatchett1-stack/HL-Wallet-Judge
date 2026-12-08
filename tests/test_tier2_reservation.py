@@ -138,17 +138,49 @@ class LedgerAsYouGo(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             pl.run_pipeline(self.store, S, FakeProvider(), tier1_cap=0, tier2_cap_wallets=3, tier2_cap_vaults=0, now_ms=NOW)
         day0 = NOW - NOW % DAY
-        self.assertEqual(self.store.day_counts("tier2_wallets", day0)[0], 1)         # the consumed slot is on the books
+        # reserve-before-evaluate: the completed first slot AND the attempt that died are both on the books (2)
+        self.assertEqual(self.store.day_counts("tier2_wallets", day0)[0], 2)
         rows = {r["kind"]: r for r in self.store.runs(limit=10)}
         self.assertEqual(rows["pipeline"]["detail"]["status"], "running")             # the crash is visible, never silent
         self.assertEqual(rows["tier2_wallets"]["detail"], {"cap": 3, "status": "running"})
-        # the next run the same day gets cap - 1, not a fresh cap
+        # the next run the same day gets cap - 2, not a fresh cap
         pl.tier2_one = lambda store, prov, c, now, *a: pl._set(store, c, now, status="evaluated")
         out = pl.run_pipeline(self.store, S, FakeProvider(), tier1_cap=0, tier2_cap_wallets=3, tier2_cap_vaults=0, now_ms=NOW + 3_600_000)
-        self.assertEqual(out["tier2_by_group"]["wallets"], 2); self.assertIn("tier2_wallets", out["cap_hit"])
-        self.assertEqual(self.store.day_counts("tier2_wallets", day0)[0], 3)
+        self.assertEqual(out["tier2_by_group"]["wallets"], 1); self.assertIn("tier2_wallets", out["cap_hit"])
+        self.assertEqual(self.store.day_counts("tier2_wallets", day0)[0], 3)           # never more than the cap in the day
         done = {r["kind"]: r for r in self.store.runs(limit=10) if r["started_ms"] == NOW + 3_600_000}
         self.assertEqual(done["tier2_wallets"]["detail"]["status"], "complete")
+
+    def test_crash_DURING_an_evaluation_is_already_counted(self):
+        # the slot is reserved and written before tier2_one runs: a hard death inside the evaluation cannot give the
+        # next run a fresh slot (the strict reading of "never more than the cap in a UTC day")
+        for i, a in enumerate(W[:3]):
+            self.store.put_candidate(Candidate(a, 1, 1, status="queued", roles=ROLE_WALLET, priority=10 - i))
+
+        def dies_inside(store, prov, c, now, *a):
+            raise KeyboardInterrupt("killed mid-evaluation")
+        pl.tier2_one = dies_inside
+        with self.assertRaises(KeyboardInterrupt):
+            pl.run_pipeline(self.store, S, FakeProvider(), tier1_cap=0, tier2_cap_wallets=2, tier2_cap_vaults=0, now_ms=NOW)
+        day0 = NOW - NOW % DAY
+        self.assertEqual(self.store.day_counts("tier2_wallets", day0)[0], 1)         # reserved before the attempt
+        pl.tier2_one = lambda store, prov, c, now, *a: pl._set(store, c, now, status="evaluated")
+        out = pl.run_pipeline(self.store, S, FakeProvider(), tier1_cap=0, tier2_cap_wallets=2, tier2_cap_vaults=0, now_ms=NOW + 3_600_000)
+        self.assertEqual(out["tier2_by_group"]["wallets"], 1)                       # cap 2 - 1 already spent
+        self.assertEqual(self.store.day_counts("tier2_wallets", day0)[0], 2)
+
+    def test_no_perp_fills_releases_the_reserved_slot_and_failed_keeps_it(self):
+        self.store.put_candidate(Candidate(W[0], 1, 1, status="queued", roles=ROLE_WALLET, priority=9))
+        self.store.put_candidate(Candidate(W[1], 1, 1, status="queued", roles=ROLE_WALLET, priority=8))
+        self.store.put_candidate(Candidate(W[2], 1, 1, status="queued", roles=ROLE_WALLET, priority=7))
+        outcomes = {W[0]: "no_perp_fills", W[1]: "failed", W[2]: "evaluated"}
+        pl.tier2_one = lambda store, prov, c, now, *a: pl._set(store, c, now, status=outcomes[c.address])
+        out = pl.run_pipeline(self.store, S, FakeProvider(), tier1_cap=0, tier2_cap_wallets=2, tier2_cap_vaults=0, now_ms=NOW)
+        self.assertEqual((out["tier2"], out["tier2_skipped_no_perp"], out["failures"]), (2, 1, 1))   # guard skip free, failure counted
+        day0 = NOW - NOW % DAY
+        self.assertEqual(self.store.day_counts("tier2_wallets", day0)[0], 2)
+        rows = {r["kind"]: r for r in self.store.runs(limit=10)}
+        self.assertEqual(rows["pipeline"]["detail"]["status"], "complete"); self.assertEqual(rows["pipeline"]["failures"], 1)
 
     def test_clean_run_ledger_is_unchanged_in_shape(self):
         self.store.put_candidate(Candidate(W[0], 1, 1, status="queued", roles=ROLE_WALLET, priority=5))

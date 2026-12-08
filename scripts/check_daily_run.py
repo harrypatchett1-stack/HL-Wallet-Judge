@@ -31,7 +31,8 @@ def assess(db_path: str, since_ms: int, log_path: str = LOG) -> dict:
     for r in db.execute("SELECT kind, started_ms, ended_ms, items, failures, api_weight, backlog, detail FROM run_log "
                         "WHERE started_ms >= ? ORDER BY started_ms", (since_ms,)):
         d = json.loads(r[7] or "{}")
-        out["runs"].append({"kind": r[0], "started": iso(r[1]), "runtime_s": d.get("runtime_s") or (round((r[2] - r[1]) / 1000, 1) if r[2] and r[1] else None),
+        out["runs"].append({"kind": r[0], "started": iso(r[1]), "status": d.get("status") or ("complete" if r[2] else "unknown"),
+                            "runtime_s": d.get("runtime_s") or (round((r[2] - r[1]) / 1000, 1) if r[2] and r[1] else None),
                             "items": r[3], "failures": r[4], "api_weight": r[5], "backlog": r[6],
                             "peak_rss_mb": d.get("peak_rss_mb"), "planned": d.get("planned"), "deferred": d.get("deferred"),
                             "continuity": d.get("continuity"), "tier2_by_group": d.get("tier2_by_group"), "cap_hit": d.get("cap_hit"),
@@ -90,7 +91,7 @@ def main(argv=None) -> int:
     print(f"since {r['since']} UTC")
     print("runs:" if r["runs"] else "runs: NONE recorded since then")
     for x in r["runs"]:
-        print(f"  {x['kind']:18} {x['started']} items={x['items']} failures={x['failures']} weight={x['api_weight']} runtime_s={x['runtime_s']} rss={x['peak_rss_mb']}"
+        print(f"  {x['kind']:18} {x['started']} [{x['status']}] items={x['items']} failures={x['failures']} weight={x['api_weight']} runtime_s={x['runtime_s']} rss={x['peak_rss_mb']}"
               + (f" planned={len(x['planned'])} deferred={len(x['deferred'] or [])} continuity={len(x['continuity'] or [])}" if x["kind"] == "ingest_full" else "")
               + (f" by_group={x['tier2_by_group']} cap_hit={x['cap_hit']}" if x["kind"] == "pipeline" else ""))
         if x["fail_detail"]:
