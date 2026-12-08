@@ -70,7 +70,7 @@ class Sections(unittest.TestCase):
         self.assertIn("Meets the approved bar", S["recommended"][0]["reason"])
         st = v["status"]                                                      # dashboard figures
         self.assertEqual((st["best_measured_months"], st["individual_usable"], st["hand_added"]), (8, 6, 6))   # A0-A5 have no candidate row
-        self.assertEqual(st["earliest_month"], "2027-03")                     # A[2]: 2 measured; Dec, Jan, Feb, Mar make 6
+        self.assertEqual(st["earliest_month"], "2027-04")                     # A[2]: calc 2 includes Dec; Jan..Apr make 6
         self.assertIsNone(st["fit_suitable"]); self.assertEqual(st["fit_pending_reason"], "no equity entered")
         self.assertIn("pattern is mixed", next(r for r in S["promising"] if r["address"] == A[1])["reason"])
         self.assertIn("Excluded: results are negative", next(r for r in S["excluded"] if r["address"] == A[3])["reason"])
@@ -142,13 +142,16 @@ class Evidence(unittest.TestCase):
                                       completeness="truncated", approx=0))
         self.assertEqual(ev["months_blocked"], {"no_equity_point": 1, "unclassified_ledger": 1, "unclassifiable_ledger": 1, "flows_over_limit": 1})
         self.assertEqual(ev["months_needed"], 5)
-        self.assertEqual(ev["earliest_month"], "2027-04")           # Dec counts (start equity observed) + 4 more completed months
+        self.assertEqual(ev["earliest_month"], "2027-05")           # calc=1 already includes Dec; 5 more completed months: Jan..May
         self.assertTrue(any("incomplete" in x for x in ev["limitations"]))
         self.assertTrue(any("do not match the live account" in x for x in ev["limitations"]))
 
     def test_earliest_month_when_the_current_month_cannot_count(self):
         ev = mg.evidence_state(report(A[0], "insufficient", 3, 1.0, months=[month("2026-12", "equity_unavailable", reason="no perp account-value point within 6h of month start")]))
         self.assertEqual(ev["earliest_month"], "2027-03")           # three future completed months: Jan, Feb, Mar
+        # the real case that exposed the off-by-one: 3 measured months INCLUDING the current one -> 3 more: end of March
+        ev = mg.evidence_state(report(A[0], "insufficient", 3, 1.0, months=[month("2026-10"), month("2026-11", "equity_unavailable", reason="x"), month("2026-12")]))
+        self.assertEqual(ev["earliest_month"], "2027-03")
 
 
 def fill(w, t, px, sz, oid, start=0.0, side="B"):
@@ -237,7 +240,7 @@ class Bottlenecks(unittest.TestCase):
         b = {x["key"]: x for x in v["bottlenecks"]}
         self.assertEqual(b["not_checked"]["affected"], 4); self.assertIn("3 individual wallets and 1 vault-related", b["not_checked"]["detail"])
         self.assertEqual(b["no_equity_point"]["affected"], 1); self.assertEqual(b["unclassified_ledger"]["affected"], 1)
-        self.assertEqual(b["short_history"]["affected"], 2); self.assertIn("April 2027", b["short_history"]["detail"])   # calc 1 + Dec counts + 4 more
+        self.assertEqual(b["short_history"]["affected"], 2); self.assertIn("May 2027", b["short_history"]["detail"])   # calc 1 (includes Dec) + 5 more completed months
         self.assertEqual(b["truncated"]["affected"], 1); self.assertEqual(b["fit_pending"]["affected"], 0)   # no equity entered -> no fit at all
         self.assertEqual({x["improves_by"] for x in v["bottlenecks"]}, {"collection", "decision", "fix", "none"})
 

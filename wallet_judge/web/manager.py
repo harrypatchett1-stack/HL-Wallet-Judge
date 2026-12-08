@@ -102,11 +102,12 @@ def evidence_state(report: dict) -> dict:
     needed = max(0, MIN_MONTHS - calc)
     earliest = None
     if needed and months:
-        # the current month counts towards the bar only if its start equity was observed; after that, one month per
-        # calendar month - assuming the wallet trades every month and its equity keeps being read at each month start
+        # `calc` (the approved repeatability count) already includes the current month when its start equity was
+        # observed, so `needed` is the number of FUTURE completed months in either case: the earliest qualifying month
+        # is cur + needed - assuming the wallet trades every month and its equity keeps being read at each month start.
+        # (Before 2026-12-08 this subtracted one when the current month counted, which double-counted it.)
         cur = months[-1]
-        counts_now = cur.get("impact_status") in ("ok", "approximate")
-        earliest = _month_add(cur["month"], needed - 1 if counts_now else needed)
+        earliest = _month_add(cur["month"], needed)
     flags = [f.split(":")[0] for f in report.get("flags") or []]
     cov = report.get("coverage") or {}
     cur_block = None
