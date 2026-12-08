@@ -376,7 +376,61 @@ def bottlenecks(store: Store, rows: list[dict], tier2_cap: int, now_ms: int) -> 
     ]
     for b in out:
         b["short"] = _SHORT[b["key"]]            # tile label; the full name and detail stay in the table
+        b["instruction"] = bottleneck_instruction(b, now_ms)
     return out
+
+
+# Where to look, per blocker: the code, stored evidence and logs that actually bear on it. Used only to build the
+# copy-to-Claude instruction; nothing here is executed.
+_POINTERS = {
+    "not_checked": ["wallet_judge/discovery/pipeline.py (run_pipeline: Tier-2 loop, caps, _due)", "wallet_judge/config.py (WJ_TIER2_DAILY_CAP)",
+                    "tables: candidates (status, priority, next_due_ms), run_log (kind tier2, cap_hit, backlog)",
+                    "docs/proposals/2026-12-08-tier2-slot-allocation.md (approved for review only, not implemented)"],
+    "no_individual_tier2": ["wallet_judge/discovery/pipeline.py (compute_priority, Tier-2 selection order)",
+                            "tables: candidates (roles, priority, priority_reasons), candidate_events (guard/status rows)",
+                            "docs/proposals/2026-12-08-tier2-slot-allocation.md"],
+    "no_equity_point": ["wallet_judge/scoring/impact.py (EquityConfig: observed value within 6h of month start)",
+                        "table: equity (series perpAllTime weekly / perpWeek 2h / snapshot; basis)", "scripts/daily_ingest.sh and ~/Library/Logs/hl-wallet-judge/ingest.log",
+                        "report_cache months[].equity_reason"],
+    "unclassified_ledger": ["wallet_judge/providers/hyperliquid.py (classify_perp_flow returns None for vault* kinds)",
+                            "table: ledger (kind, usdc, perp_flow) - vaultWithdraw rows carry no usdc amount", "docs/proposals/2026-12-08-vault-flows.md",
+                            "HANDOFF.md open item 2"],
+    "unclassifiable_ledger": ["wallet_judge/providers/hyperliquid.py (self-send boundary rule)", "held commit ee7437a (self-send rule + equity-basis guard, unpushed)",
+                              "report_cache months[].equity_reason 'unclassifiable ledger event'"],
+    "short_history": ["wallet_judge/scoring/repeatability.py (RepeatabilityConfig.min_months = 6 - approved, do not change)",
+                      "report_cache repeatability.calculable_months, months[].impact_status", "wallet_judge/web/manager.py (evidence_state earliest_month)"],
+    "flows_over_limit": ["wallet_judge/scoring/impact.py (max_flow_ratio 0.50, approx_flow_ratio 0.10 - approved)", "report_cache months[].equity_reason"],
+    "truncated": ["wallet_judge/ingest.py (completeness: complete / possibly_truncated / truncated)", "table: coverage (kind fills)", "HANDOFF.md live findings"],
+    "reconcile": ["wallet_judge/diagnose.py and wallet_judge/trades.py (order_fills, positions_at)", "tables: live_positions, fills; coverage notes 'positions reconciliation'"],
+    "fit_pending": ["wallet_judge/report.py (compute_reports -> store.put_asset_universe)", "table: asset_universe (fetched_ms)",
+                    "~/Library/Logs/hl-wallet-judge/ingest.log (report cache stage)", "wallet_judge/web/manager.py (copy_fit)"],
+    "fit_too_small": ["wallet_judge/copying/sizing.py (same_pct_equity, min_trade_usd = 10 - approved)", "tables: copy_fit_cache, my_equity",
+                      "wallet_judge/web/manager.py (copy_fit, 90-day window)"],
+    "legacy": ["table: tier2_metrics (records without a 'scope' key are pre-scope)", "wallet_judge/web/api.py / manager.py legacy detection",
+               "candidate 0x2b804617 (Systemic leader) history in candidate_events"],
+}
+
+
+def bottleneck_instruction(b: dict, now_ms: Optional[int] = None) -> str:
+    """A ready-to-paste instruction for Claude about ONE blocker, built from the live figures on the tile."""
+    day = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime((now_ms or int(time.time() * 1000)) / 1000))
+    how = {"collection": "waiting for data (normal collection)", "fix": "needs a code/data fix", "decision": "needs Harry's decision",
+           "none": "cannot improve with current data"}.get(b["improves_by"], b["improves_by"])
+    where = "\n".join(f"  - {p}" for p in _POINTERS.get(b["key"], []))
+    return (
+        f"Wallet Finder bottleneck investigation: \"{b['blocker']}\" (key: {b['key']})\n"
+        f"Snapshot {day}: {b['affected']} wallets affected. {b['detail']}\n"
+        f"What is missing: {b['missing']}\n"
+        f"Current classification: {how}. Recorded next action: {b['action']}\n"
+        f"Start from:\n{where}\n\n"
+        "Please:\n"
+        "1. Investigate this blocker using the relevant code, the stored evidence in wallet_judge.sqlite and the ingest/pipeline logs. "
+        "Work read-only; do not run ingestion or make Hyperliquid API calls.\n"
+        "2. Identify the root cause. Separate confirmed facts (with the query, file or log line that shows them) from hypotheses.\n"
+        "3. Recommend the smallest safe fix or next action, with its expected impact on this count and its risks.\n"
+        "4. Do not change scoring definitions, approved thresholds, pipeline behaviour, or any live data without my explicit approval.\n"
+        "5. Report your findings and wait for my approval before making any change outside the already approved scope."
+    )
 
 
 _SHORT = {'not_checked': 'Waiting for a full check', 'no_individual_tier2': 'Full-check slots all going to vaults', 'no_equity_point': 'No month-start equity reading', 'unclassified_ledger': 'Vault money movements: no rule yet', 'unclassifiable_ledger': 'Self-transfer direction unknown', 'short_history': 'Under 6 measured months', 'flows_over_limit': 'Flows over 50% of equity', 'truncated': 'Incomplete trade history', 'reconcile': 'Some trades missing', 'fit_pending': 'Equity fit awaiting asset list', 'fit_too_small': 'Trades too small for your equity', 'legacy': 'Old record, unusable'}

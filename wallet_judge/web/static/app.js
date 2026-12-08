@@ -310,8 +310,9 @@ async function loadManager() {
     `</div>`;
   $("#dash-funnel-vaults").innerHTML = `Pooled vaults (separate): ${st.queued_vault.toLocaleString()} waiting → <b>${st.vault_reports}</b> fully checked → <b>${st.vaults_would_qualify}</b> would qualify on evidence → recommendations <b>blocked</b> pending your vault-flow decision.`;
   // bottleneck tiles: the ones affecting someone, biggest first; everything in the table below
+  window.__bottlenecks = Object.fromEntries(v.bottlenecks.map(b => [b.key, b.instruction]));
   const active = v.bottlenecks.filter(b => b.affected > 0 || b.improves_by === "decision").sort((a, b) => (b.improves_by === "decision") - (a.improves_by === "decision") || b.affected - a.affected).slice(0, 6);
-  $("#dash-bott").innerHTML = active.map(b => `<div class="tile ${b.improves_by}" title="${esc(b.detail)}"><div class="left"><div class="n">${b.affected.toLocaleString()}</div><div class="ic">${HOW[b.improves_by][0]}</div></div><div class="right"><div class="t">${esc(b.short || b.blocker)}</div><div class="how">${esc(HOW[b.improves_by][1])}</div><div class="m">${esc(b.missing)}</div></div></div>`).join("");
+  $("#dash-bott").innerHTML = active.map(b => `<div class="tile ${b.improves_by}" title="${esc(b.detail)}"><button type="button" class="copy" data-copy="${esc(b.key)}" title="Copy an instruction for Claude to investigate this blocker" aria-label="Copy investigation instruction for ${esc(b.short || b.blocker)}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done" hidden>Copied</span></button><div class="left"><div class="n">${b.affected.toLocaleString()}</div><div class="ic">${HOW[b.improves_by][0]}</div></div><div class="right"><div class="t">${esc(b.short || b.blocker)}</div><div class="how">${esc(HOW[b.improves_by][1])}</div><div class="m">${esc(b.missing)}</div></div></div>`).join("");
   $("#m-bottlenecks").innerHTML = `<table class="bott"><thead><tr><th>Blocker</th><th>Wallets affected</th><th>What is missing</th><th>How it improves</th><th>Next action</th></tr></thead><tbody>` +
     v.bottlenecks.map(b => `<tr><td><b>${esc(b.blocker)}</b><div class="small muted">${esc(b.detail)}</div></td><td class="num">${b.affected}</td><td>${esc(b.missing)}</td><td class="by"><span class="pill ${b.improves_by === "decision" ? "bad" : b.improves_by === "none" ? "" : b.improves_by === "fix" ? "warn" : "ok"}">${HOW[b.improves_by][0]} ${esc(HOW[b.improves_by][1])}</span></td><td class="small">${esc(b.action)}</td></tr>`).join("") + `</tbody></table>`;
   $("#m-rec-count").textContent = S.recommended.length; $("#m-prom-count").textContent = S.promising.length;
@@ -325,6 +326,24 @@ async function loadManager() {
   $("#m-excluded").innerHTML = S.excluded.map(r => mrow(r, false)).join("") || `<div class="muted">None.</div>`;
   $("#m-rejected").innerHTML = S.rejected.map(r => mrow(r, false)).join("") || `<div class="muted">None.</div>`;
 }
+window.__bottlenecks = {};
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (e) {                                                    // fallback: hidden textarea + execCommand
+    const ta = document.createElement("textarea"); ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select(); let ok = false; try { ok = document.execCommand("copy"); } catch (e2) {} ta.remove(); return ok;
+  }
+}
+$("#dash-bott").addEventListener("click", async ev => {
+  const btn = ev.target.closest("button.copy"); if (!btn) return;
+  ev.stopPropagation();
+  const text = window.__bottlenecks[btn.dataset.copy]; if (!text) return toast("Nothing to copy", true);
+  const ok = await copyText(text);
+  if (!ok) return toast("Copy failed - your browser blocked clipboard access", true);
+  const d = btn.querySelector(".done"); d.hidden = false; btn.classList.add("copied");
+  clearTimeout(btn._t); btn._t = setTimeout(() => { d.hidden = true; btn.classList.remove("copied"); }, 1600);
+  toast("Copied: investigation instruction for \"" + (btn.closest(".tile").querySelector(".t").textContent) + "\"");
+});
 $("#dash-cards").addEventListener("click", ev => { const c = ev.target.closest("[data-go]"); if (!c) return; const t = $(c.dataset.go); const d = t && t.closest("details"); if (d) d.open = true; t && t.scrollIntoView({behavior: "smooth", block: "start"}); });
 $("#eq-change").onclick = () => { $("#equity-form").hidden = false; $("#eq-change").hidden = true; $("#equity-form input").focus(); };
 $("#eq-cancel").onclick = () => { $("#equity-form").hidden = true; $("#eq-change").hidden = false; };

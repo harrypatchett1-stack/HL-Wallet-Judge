@@ -98,7 +98,11 @@ table.bott td, table.bott th { vertical-align:top; } .bott .by { white-space:now
 .stage .badge { position:absolute; top:8px; right:8px; font-size:10px; font-weight:700; color:#0b0d10; background:var(--red); border:none; border-radius:999px; padding:2px 8px; }
 .stage.pend { border-style:dashed; }
 .tiles { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
-.tile { padding:10px 12px; background:var(--bg-card-alt); display:flex; gap:12px; align-items:flex-start; }
+.tile { padding:10px 34px 10px 12px; background:var(--bg-card-alt); display:flex; gap:12px; align-items:flex-start; position:relative; }
+.tile .copy { position:absolute; top:6px; right:6px; width:22px; height:22px; padding:0; display:inline-flex; align-items:center; justify-content:center; gap:4px; background:none; border:1px solid transparent; border-radius:4px; color:var(--text-muted); cursor:pointer; }
+.tile .copy:hover, .tile .copy:focus-visible { color:var(--text); border-color:var(--accent); background:var(--tint-blue); outline:none; }
+.tile .copy.copied { width:auto; padding:0 6px; color:var(--green); border-color:var(--green); background:var(--tint-green); }
+.tile .copy .done { font-size:10px; font-weight:700; }
 .tile .left { display:flex; flex-direction:column; align-items:center; min-width:58px; } .tile .ic { font-size:1.1em; line-height:1; }
 .tile .n { font-size:1.7em; font-weight:700; font-family:var(--mono); line-height:1.1; } .tile .right { flex:1; min-width:0; }
 .tile .t { font-weight:600; font-size:.92em; } .tile .how { font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; margin:2px 0; } .tile .m { font-size:11px; color:var(--text-muted); }

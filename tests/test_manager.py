@@ -241,6 +241,25 @@ class Bottlenecks(unittest.TestCase):
         self.assertEqual(b["truncated"]["affected"], 1); self.assertEqual(b["fit_pending"]["affected"], 0)   # no equity entered -> no fit at all
         self.assertEqual({x["improves_by"] for x in v["bottlenecks"]}, {"collection", "decision", "fix", "none"})
 
+    def test_every_tile_carries_a_specific_copyable_instruction(self):
+        store = Store(os.path.join(tempfile.mkdtemp(), "t.sqlite"))
+        for i in range(3):
+            store.put_candidate(Candidate(A[i], 1, 1, status="queued", roles="personal_wallet"))
+        v = mg.manager_view(store, NOW, tier2_cap=20)
+        for b in v["bottlenecks"]:
+            t = b["instruction"]
+            self.assertIn(b["blocker"], t); self.assertIn(f"key: {b['key']}", t)          # the actual blocker, not a generic prompt
+            self.assertIn(f"{b['affected']} wallets affected", t); self.assertIn(b["missing"], t)
+            self.assertIn("2026-12-15", t)                                               # snapshot date from now_ms
+            for must in ("root cause", "confirmed facts", "smallest safe fix", "without my explicit approval", "wait for my approval",
+                         "do not run ingestion or make Hyperliquid API calls"):
+                self.assertIn(must, t, must)
+            self.assertTrue(any(p in t for p in mg._POINTERS[b["key"]]))                  # points at the relevant code/evidence
+        nc = next(b for b in v["bottlenecks"] if b["key"] == "not_checked")
+        self.assertIn("3 wallets affected", nc["instruction"]); self.assertIn("run_pipeline", nc["instruction"])
+        self.assertIn("waiting for data", nc["instruction"])
+        self.assertIn("needs Harry's decision", next(b for b in v["bottlenecks"] if b["key"] == "unclassified_ledger")["instruction"])
+
 
 if __name__ == "__main__":
     unittest.main()
