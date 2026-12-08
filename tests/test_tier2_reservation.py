@@ -100,7 +100,7 @@ class Reservation(unittest.TestCase):
         self.assertEqual(pl.tier2_caps(S, tier2_cap=20), {"wallets": 15, "vaults": 5})
         self.assertEqual(pl.tier2_caps(S, tier2_cap=4), {"wallets": 3, "vaults": 1})
         self.assertEqual(pl.tier2_caps(S, tier2_cap=1), {"wallets": 1, "vaults": 0})
-        self.assertEqual(pl.tier2_caps(S, tier2_cap=20, wallets=2), {"wallets": 2, "vaults": 5})   # explicit per-group wins
+        self.assertEqual(pl.tier2_caps(S, tier2_cap=20, wallets=2), {"wallets": 2, "vaults": 1})   # explicit per-group wins; the other group keeps its setting (1)
         from wallet_judge.config import settings
         os.environ["WJ_TIER2_DAILY_CAP_WALLETS"] = "11"; os.environ["WJ_TIER2_DAILY_CAP_VAULTS"] = "2"
         try:
