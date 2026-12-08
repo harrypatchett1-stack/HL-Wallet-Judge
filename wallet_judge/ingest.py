@@ -52,8 +52,12 @@ def ingest_wallet(provider: DataProvider, store: Store, wallet: str, now_ms: int
                      f"({', '.join(mid[:8])}{'…' if len(mid) > 8 else ''}): earlier fills not returned")
     if res["status"] == "interrupted":
         notes.append(f"collection interrupted ({res['error']}); coverage kept, resumes next pass")
+    if res.get("truncations_total"):
+        notes.append(f"{res['truncations_total']} same-millisecond page truncation(s): fills beyond a full page inside one "
+                     f"millisecond are unobtainable, so coverage cannot be complete")
     if not res["complete"]:
-        notes.append(f"fill coverage incomplete: {len(res['gaps'])} gap(s) between queried ranges")
+        notes.append(f"fill coverage incomplete: {len(res['gaps'])} gap(s) between queried ranges"
+                     + (f", {res['truncations_total']} truncation(s)" if res.get("truncations_total") else ""))
     merged = Coverage(wallet, "fills", all_fills[0].time_ms if all_fills else None,
                       all_fills[-1].time_ms if all_fills else None, len(all_fills), bool(mid), notes,
                       covered=res["intervals"], gaps=res["gaps"], coverage_complete=res["complete"],

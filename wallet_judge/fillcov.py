@@ -12,7 +12,10 @@ Mechanics (userFillsByTime returns up to PAGE rows ASCENDING from startTime, bou
 - a full page covers [cursor, newest] exhaustively; the next cursor is `newest` AGAIN (fills sharing the boundary
   millisecond may continue on the next page; the fills primary key absorbs the overlap)  -> cover [cursor, newest]
 - a full page whose rows all share one millisecond cannot advance that way; the cursor is forced to newest + 1 and
-  that is recorded as a truncation EVENT (rows beyond PAGE in that millisecond are unobtainable), never ignored.
+  that is recorded as a truncation EVENT (rows beyond PAGE in that millisecond are unobtainable), never ignored,
+  and coverage can never read complete while such an event stands.
+- a page containing rows older than the cursor (a duplicate or malformed response) stops the pass without
+  extending coverage; it is never treated as a truncation.
 Resume: the next pass continues from the first hole (or the tail) of the stored intervals. A pass with no stored
 intervals starts from 0, i.e. the exchange's OLDEST available fill, so legacy wallets are back-filled once, page by
 page, resumably. The existing truncated / possibly_truncated / complete signals are untouched and still computed.
@@ -92,6 +95,12 @@ def collect_fills(provider, store: Store, wallet: str, now_ms: Optional[int] = N
             log(f"{wallet[:10]} fills: interrupted after {pages} page(s) at {cursor}: {error}")
             break
         pages += 1
+        if fills and min(f.time_ms for f in fills) < cursor:
+            # A correct ascending page never contains rows before startTime. A duplicate or malformed response must
+            # not be mistaken for a same-millisecond truncation, and must not extend coverage: stop, resume later.
+            status, error = "interrupted", f"page outside the requested window (oldest row {min(f.time_ms for f in fills)} < cursor {cursor})"
+            log(f"{wallet[:10]} fills: {error}; stopping without extending coverage")
+            break
         before = store.db.execute("SELECT COUNT(*) FROM fills WHERE wallet=?", (wallet,)).fetchone()[0]
         store.put_fills(fills)
         after = store.db.execute("SELECT COUNT(*) FROM fills WHERE wallet=?", (wallet,)).fetchone()[0]
@@ -114,6 +123,10 @@ def collect_fills(provider, store: Store, wallet: str, now_ms: Optional[int] = N
         intervals = store.fill_intervals(wallet)
         log(f"{wallet[:10]} fills: page {pages}: {raw_n} rows, +{after - before} new, covered to {covered_to}")
     iv = store.fill_intervals(wallet)
+    # Completeness is arithmetic over the intervals AND the absence of any recorded truncation: a millisecond whose
+    # fills overflowed a page was NOT exhaustively answered, so coverage can never be complete while such an event
+    # stands - even though the cursor was forced past it to let collection continue.
+    truncations = store.fill_coverage_events(wallet)
     return {"status": status, "error": error, "pages": pages, "new_fills": new_fills, "intervals": iv,
-            "gaps": gaps(iv, now_ms), "complete": is_complete(iv, now_ms), "first_available_ms": first_available,
-            "truncation_events": events}
+            "gaps": gaps(iv, now_ms), "complete": is_complete(iv, now_ms) and not truncations,
+            "first_available_ms": first_available, "truncation_events": events, "truncations_total": len(truncations)}

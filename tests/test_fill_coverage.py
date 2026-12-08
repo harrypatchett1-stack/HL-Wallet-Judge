@@ -85,18 +85,47 @@ class Collection(unittest.TestCase):
         self.assertEqual((r2["status"], self.fills_count(), r2["intervals"]), ("complete", 12, [[0, self.now]]))
         self.assertEqual(r2["new_fills"], 3)                                                     # the overlapping fill at T0+8000 was not duplicated
 
-    def test_duplicate_page_is_absorbed_and_cannot_loop_forever(self):
-        prov = ScriptedProvider(self.rows, dup_page=2)                                            # page 2 repeats page 1
+    def test_duplicate_or_out_of_window_page_stops_without_false_coverage_or_false_truncation(self):
+        prov = ScriptedProvider(self.rows, dup_page=2)                                            # page 2 repeats page 1 (rows < cursor)
         r = collect(prov, self.store, self.now, max_pages=10)
-        self.assertEqual(self.fills_count(), 12); self.assertTrue(r["complete"]); self.assertLessEqual(r["pages"], 6)
+        self.assertEqual(r["status"], "interrupted"); self.assertIn("outside the requested window", r["error"])
+        self.assertEqual(r["intervals"], [[0, T0 + 4000]]); self.assertEqual(self.fills_count(), 5)      # nothing false recorded
+        self.assertEqual(self.store.fill_coverage_events(W), []); self.assertFalse(r["complete"])
+        r2 = collect(ScriptedProvider(self.rows), self.store, self.now)                            # a correct rerun finishes
+        self.assertEqual((r2["status"], self.fills_count()), ("complete", 12)); self.assertTrue(r2["complete"])
 
-    def test_same_millisecond_full_page_records_truncation_and_advances(self):
+    def test_same_millisecond_full_page_records_truncation_advances_and_blocks_completeness(self):
         rows = [row(T0, i) for i in range(5)] + [row(T0 + 5000, 9)]                             # 5 fills in ONE ms = a full page
         prov = ScriptedProvider(rows)
         r = collect(prov, self.store, self.now)
         self.assertEqual(len(r["truncation_events"]), 1); self.assertEqual(r["truncation_events"][0]["time_ms"], T0)
         self.assertEqual(self.store.fill_coverage_events(W)[0]["kind"], "same_ms_truncation")
-        self.assertEqual(self.fills_count(), 6); self.assertTrue(r["complete"])                   # recorded, not silently skipped
+        self.assertEqual(self.fills_count(), 6); self.assertEqual(r["intervals"], [[0, self.now]])  # collection continued past it
+        self.assertFalse(r["complete"]); self.assertEqual(r["truncations_total"], 1)                # ...but completeness is denied
+        r2 = collect(ScriptedProvider(rows), self.store, self.now + 60_000)                        # the event is durable across passes
+        self.assertFalse(r2["complete"]); self.assertEqual(r2["truncations_total"], 1)
+
+    def test_boundary_millisecond_overflowing_onto_the_next_page_is_recovered_not_lost(self):
+        # 3 fills at T0..T0+2000, then SEVEN fills share T0+3000: page 1 = 3 old + 2 of the 7 (full, newest = T0+3000),
+        # page 2 starts AT T0+3000 and is 5 of the 7 -> all one ms, full -> truncation; the 2 overflow fills beyond
+        # page 2 are unobtainable and the wallet can never read complete
+        rows = [row(T0 + i * 1000, i) for i in range(3)] + [row(T0 + 3000, 10 + j) for j in range(7)]
+        prov = ScriptedProvider(rows)
+        r = collect(prov, self.store, self.now)
+        self.assertEqual(prov.requests[1][0], T0 + 3000)                                          # next cursor = newest AGAIN
+        self.assertGreaterEqual(self.fills_count(), 8); self.assertFalse(r["complete"]); self.assertEqual(r["truncations_total"], 1)
+
+    def test_interrupted_right_after_a_full_page_resumes_at_the_boundary_millisecond(self):
+        # a full page ending at T0+4000 is persisted; the pass dies; resume must start AT T0+4000 (inclusive), so any
+        # sibling fills in that millisecond that were beyond the page are fetched, not skipped
+        rows = self.rows + [row(T0 + 4000, 100), row(T0 + 4000, 101)]
+        prov = ScriptedProvider(rows, fail_starts=[T0 + 4000])
+        r = collect(prov, self.store, self.now)
+        self.assertEqual((r["status"], r["intervals"]), ("interrupted", [[0, T0 + 4000]]))
+        prov2 = ScriptedProvider(rows); r2 = collect(prov2, self.store, self.now)
+        self.assertEqual(prov2.requests[0][0], T0 + 4000)
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM fills WHERE wallet=? AND time_ms=?", (W, T0 + 4000)).fetchone()[0], 3)
+        self.assertTrue(r2["complete"])
 
     def test_gap_between_intervals_is_filled_first(self):
         self.store.add_fill_interval(W, 0, T0 + 2000); self.store.add_fill_interval(W, T0 + 8000, self.now)
